@@ -40,15 +40,22 @@ The export uses the same THPS2 Executable preference as the parks, to list the g
 
 What the export reads from the scene:
 
-* **Geometry:** every visible mesh. Modifiers are applied and faces with more than 4 corners are split into triangles.
-* **Textures:** the image of each face's material, taken from the THUG texture slot or else the first Image Texture node. Images are scaled to a power of two, up to 256 x 256, and cut to 16 or 256 colours. Transparent pixels stay transparent.
+* **Geometry:** every visible mesh. Modifiers are applied and faces with more than 4 corners are split into triangles. Each object becomes one model if it is small enough (up to 255 vertices); larger objects are cut into pieces.
+* **Textures:** the image of each face's material, taken from the THUG texture slot or else the first Image Texture node. Images larger than 256 x 256 are scaled down, and every image is cut to 16 or 256 colours. Transparent pixels stay transparent.
 * **Texture coordinates:** the active UV map. A face can repeat its texture, but only within 256 texels; a face that repeats it further has its UVs clamped, and you get a warning.
 * **Vertex colours:** the `color` attribute (which the THPS2 importer makes) or the active colour attribute. 1.0 is the texture's own brightness.
-* **Surfaces:** the face's collision flags. Wallride, vert and not skatable carry over. Invisible faces, and faces with the `THPS2_Invisible` material, are solid but not drawn. Non-collidable faces are exported as solid, with a warning, because THPS2's flag for them is not known.
+* **Surfaces:** the face's collision flags. Wallride, vert, not skatable and non-collidable carry over. Invisible faces, and faces with the `THPS2_Invisible` material, are solid but not drawn. Faces imported from a THPS2 level keep all of their game surface flags, including trigger zones and terrain bits.
 * **Start points:** Restart empties. The empty's −Y axis is the way the skater faces. The first Player 1 restart is where one-player games start, and the first Player 2 or Multiplayer restart is where the second player starts. Horse restarts are named with the `Ho_` prefix the game uses for them. You need at least one restart.
 * **Rails:** curves set to Rail, and mesh edges marked as autorails. Closed curves and closed loops of edges make closed rails.
 
-By default the replaced level's objects file (`_O.PSX`) is not loaded, because its objects are placed for that level. The trigger file holds only your start points and rails. None of the replaced level's other nodes are written, such as its goal items, scripts and sounds.
+By default the replaced level's objects file (`_O.PSX`) is not loaded, because its objects are placed for that level. Turn on **Keep the Level's Objects** to load it, together with the replaced level's own texture library, which its objects need. The trigger file holds only your start points and rails. None of the replaced level's other nodes are written, such as its goal items, scripts and sounds.
+
+### Editing a stock level
+
+File > Import > THPS 1st-gen Scene (.psx) with **Start points and rails** turned on also reads the level's `_T.TRG`. It adds the level's start points as Restart empties and its rails as Rail curves. Export the scene over the same level, with **Keep the Level's Objects** on, to play it with your changes.
+
+The import keeps what the export needs to rebuild the level as it was: each face's surface flags and game normal, each start point's script and its place in the trigger file, and the level's start-up script (fog, its start points, what it loads). In scripted runs on all 13 levels, 8 behave exactly as the originals and Warehouse stays within one unit of it. The others differ where the original uses trigger nodes the export does not write: Philadelphia and Chopper Drop send the skater back to the start from a trigger zone, SkateStreet's start point switches on parts of the level, and Downhill Jam's skater stands about one unit away from where it stands in the original.
+
 
 ## What does not work still
 

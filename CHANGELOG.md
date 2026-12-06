@@ -1,5 +1,19 @@
 # 5 December 2026
 
+## THPS2 level round trip (edit a stock level)
+* THPS2 `.psx` import: a new option, **Start points and rails**, also reads the level's `_T.TRG`. Start points become Restart empties, facing the way the skater faces, and rails become Rail curves, one per kind of rail. The level's start-up script and each start point's script are stored on the scene and the empties.
+* Imported THPS2 faces keep their quads, their game surface flags (`thps2_surface`) and their game normals (`thps2_normal`). Collision flags now come from the surface flags; the non-collidable flag (bit 0) and the trigger zone flag (bit 1) are now known.
+* THPS2 level export:
+** Imported start points and start-up scripts are written back with the new level's names, in their original order. Start points that share a name keep it, because the game takes the first one.
+** Each object is one model when it fits (up to 255 vertices), as in the game's own levels. Stored normals are kept when they still match the face, and model positions keep their fractions.
+** Non-collidable and trigger faces are no longer exported as solid.
+** Images are scaled only when larger than 256; other sizes are kept.
+** **Keep the Level's Objects** now also loads the replaced level's texture library. Without it, the game crashed on levels whose objects are made by scripts.
+** Rails are written in the layout of the replaced level: Downhill Jam, Skate Park and Warehouse use long rail nodes, the other levels short ones. Earlier exports over the first 10 levels wrote rails the game misread.
+** The restart menu was written wrongly for names of even length, which broke the script that followed it (for example the fog). Mods exported before this fix should be exported again.
+* Checked in THPSource2 with scripted runs on all 13 levels, each imported and exported unchanged: 8 match the original frame for frame, and Warehouse stays within one unit. Philadelphia, Chopper Drop and SkateStreet differ where the original uses trigger nodes that are not exported. Downhill Jam's skater starts about one unit away and stays within 90 units of the original.
+* `thps2_trg.py` decodes all command scripts of the game's trigger files.
+
 ## THPS2 custom levels for THPSource2
 * New exporter: File > Export > THPS2 Level (THPSource2 Mod). It writes the scene as a level that replaces one of the game's 13 levels. The output is a THPSource2 mod (`Mods/<mod>/mod.ini` and `Data/`) holding the level's geometry (`<name>.PSX`), its textures (`<name>_L.PSX`) and the replaced level's trigger file (`<level>_T.TRG`). The level list is read from your `THawk2.exe`.
 ** Meshes are cut into small models, each with at most 64 vertices, as the game's own levels are. The block map the game uses to find nearby models is generated too.
@@ -15,7 +29,6 @@
 ** `thps2_trg.py` reads and writes TRG files. All 32 are written back byte for byte, and its node builders reproduce the Warehouse's own autoexec, restart and rail nodes exactly.
 ** `thps2_level.py` builds levels and texture libraries.
 * Not supported yet:
-** Non-collidable faces are exported as solid, with a warning, because THPS2's flag for them is not known.
 ** Gaps, goal items and other trigger scripts are not written.
 ** Faces can't use the terrain sound bits.
 

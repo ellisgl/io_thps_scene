@@ -9,6 +9,7 @@ import math
 import os, sys
 from bpy.props import *
 from . constants import *
+from . thps2_level import surface_to_collision
 from . helpers import *
 import numpy
 
@@ -290,6 +291,8 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
         m_flags = []
         m_faceflags = []
         m_vcs = []
+        m_planes = []
+        m_face_normals = []
         
         nextptr = (mdl_ptr_list[mdl_i+1] if mdl_i+1 < mdl_count else ptr)
         delta = (mdl_ptr_list[mdl_i+1]-ptr if mdl_i+1 < mdl_count else 0)
@@ -325,6 +328,7 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
         for i in range(m_plane_count):
             plane_normal = struct.unpack("<hhh", r.read(6))
             r.read(2)
+            m_planes.append(plane_normal)
             m_normals.append(plane_normal)
             m_normals.append(plane_normal)
             m_normals.append(plane_normal)
@@ -363,31 +367,23 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
             shade_data = struct.unpack("<BBBB", r.read(4))
             
             plane_index = struct.unpack("<H", r.read(2))
+            m_face_normals.append(m_planes[plane_index[0]] if plane_index[0] < len(m_planes) else (0, 0, 0))
             col_flags = struct.unpack("<H", r.read(2))[0]
             m_flags.append(col_flags)
             m_faceflags.append(face_flags)
             #p("col flags: {}", hex(col_flags))
-            if is_quad:
-                m_flags.append(col_flags)
-                m_faceflags.append(face_flags)
             cur_length += 8
             
             # Add vertex colors 
+            # A face's corners, in the order the Blender face goes round: the game draws a quad
+            # (stored 0, 1, 2, 3) as the triangles 0-1-2 and 1-2-3, so its outline is 0, 1, 3, 2;
+            # Blender winds the other way. A triangle is 2, 1, 0.
+            corners = (2, 3, 1, 0) if is_quad else (2, 1, 0)
             if has_vertex_colors: # Per-vertex palette entries
-                m_vcs.append(psx_data["palette"][shade_data[2]])
-                m_vcs.append(psx_data["palette"][shade_data[1]])
-                m_vcs.append(psx_data["palette"][shade_data[0]])
-                if is_quad:
-                    m_vcs.append(psx_data["palette"][shade_data[1]])
-                    m_vcs.append(psx_data["palette"][shade_data[2]])
-                    m_vcs.append(psx_data["palette"][shade_data[3]])
+                for c in corners:
+                    m_vcs.append(psx_data["palette"][shade_data[c]])
             else: # Flat shaded, one color for all verts
-                m_vcs.append([ shade_data[0], shade_data[1], shade_data[2] ])
-                m_vcs.append([ shade_data[0], shade_data[1], shade_data[2] ])
-                m_vcs.append([ shade_data[0], shade_data[1], shade_data[2] ])
-                if is_quad:
-                    m_vcs.append([ shade_data[0], shade_data[1], shade_data[2] ])
-                    m_vcs.append([ shade_data[0], shade_data[1], shade_data[2] ])
+                for c in corners:
                     m_vcs.append([ shade_data[0], shade_data[1], shade_data[2] ])
             
                     
@@ -438,74 +434,30 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
             if (cur_length < face_length[0]):
                 r.read(face_length[0] - cur_length)
                 
-            # Tri face
-            if is_quad == False:
-                verts = [ this_mesh_verts[vertex_indices[2]], this_mesh_verts[vertex_indices[1]],  this_mesh_verts[vertex_indices[0]] ]
-                m_faces.append(verts)
-                
+            m_faces.append([this_mesh_verts[vertex_indices[c]] for c in corners])
+            for c in corners:
                 if is_textured:
-                    m_uvs.append([ tex_coords[4], tex_coords[5] ])
-                    m_uvs.append([ tex_coords[2], tex_coords[3] ])
-                    m_uvs.append([ tex_coords[0], tex_coords[1] ])
+                    m_uvs.append([ tex_coords[2 * c], tex_coords[2 * c + 1] ])
                 else:
-                    m_uvs.append([0,0])
-                    m_uvs.append([0,0])
-                    m_uvs.append([0,0])
-                    
-                if mat_index:
-                    m_matindices.append(mat_index)
-                else:
-                    m_matindices.append(-1)
-                    
-            # Quad face 
-            else: 
-                verts = [ this_mesh_verts[vertex_indices[2]], this_mesh_verts[vertex_indices[1]], 
-                    this_mesh_verts[vertex_indices[0]] ]
-                verts2 = [ this_mesh_verts[vertex_indices[1]], this_mesh_verts[vertex_indices[2]], 
-                    this_mesh_verts[vertex_indices[3]] ]
-                m_faces.append(verts)
-                m_faces.append(verts2)
-                
-                if is_textured:
-                    m_uvs.append([ tex_coords[4], tex_coords[5] ])
-                    m_uvs.append([ tex_coords[2], tex_coords[3] ])
-                    m_uvs.append([ tex_coords[0], tex_coords[1] ])
-                    
-                    m_uvs.append([ tex_coords[2], tex_coords[3] ])
-                    m_uvs.append([ tex_coords[4], tex_coords[5] ])
-                    m_uvs.append([ tex_coords[6], tex_coords[7] ])
-                
-                else:
-                    m_uvs.append([0,0])
-                    m_uvs.append([0,0])
-                    m_uvs.append([0,0])
-                    m_uvs.append([0,0])
-                    m_uvs.append([0,0])
-                    m_uvs.append([0,0])
-                    
-                if mat_index:
-                    m_matindices.append(mat_index)
-                    m_matindices.append(mat_index)
-                else:
-                    m_matindices.append(-1)
-                    m_matindices.append(-1)
-                    
+                    m_uvs.append([0, 0])
+            m_matindices.append(mat_index if mat_index is not None else -1)
+
         # Now build the mesh!
-        face_count = -1
+        face_starts = []
         for verts in m_faces:
-            face_count += 1
-            for i in range(3):
-                bm_vert = bm.verts.new(verts[i])
-        
-            bm.verts.ensure_lookup_table()
-            bm.verts.index_update() 
+            face_starts.append(len(bm.verts))
+            for co in verts:
+                bm.verts.new(co)
+        bm.verts.ensure_lookup_table()
+        bm.verts.index_update()
         
         invisible_index = -1
         if any(f & FACEFLAGS_INVISIBLE for f in m_faceflags):
             blender_mesh.materials.append(get_invisible_material())
             invisible_index = len(blender_mesh.materials) - 1
         for i in range(0, len(m_faces)):
-            bmface = bm.faces.new([bm.verts[i*3], bm.verts[i*3+1], bm.verts[i*3+2]] )
+            start = face_starts[i]
+            bmface = bm.faces.new([bm.verts[start + k] for k in range(len(m_faces[i]))])
             if m_faceflags[i] & FACEFLAGS_INVISIBLE:
                 bmface.material_index = invisible_index
             elif m_matindices[i] != -1:
@@ -518,11 +470,16 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
         color_layer = bm.loops.layers.color.new("color")
         cfl = bm.faces.layers.int.new("collision_flags")
         ffl = bm.faces.layers.int.new("thps2_face_flags")
+        sfl = bm.faces.layers.int.new("thps2_surface")
         face_count = -1
         for face in bm.faces:
             face_count += 1
             face[ffl] = m_faceflags[face_count]
-            if m_flags[face_count] & COLLISIONFLAGS_WALLRIDEABLE: # Wallridable
+            face[sfl] = m_flags[face_count]
+            if psx_data["version_num"] != VERSION_NUM_THPS1:
+                # THPS2: each surface bit the collision flags can show, as the game reads them
+                face[cfl] = surface_to_collision(m_flags[face_count])
+            elif m_flags[face_count] & COLLISIONFLAGS_WALLRIDEABLE: # Wallridable
                 face[cfl] |= FACE_FLAGS["mFD_WALL_RIDABLE"]
             elif m_flags[face_count] & COLLISIONFLAGS_VERT: # Vert
                 face[cfl] |= FACE_FLAGS["mFD_VERT"]
@@ -543,6 +500,10 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
         bm.verts.index_update()
         bm.normal_update()
         bm.to_mesh(blender_mesh)
+        # Each face's own normal (game axes, 4096 = 1), so an unchanged face exports it again
+        if psx_data["version_num"] != VERSION_NUM_THPS1 and len(m_face_normals) == len(blender_mesh.polygons):
+            normals = blender_mesh.attributes.new("thps2_normal", 'FLOAT_VECTOR', 'FACE')
+            normals.data.foreach_set("vector", [float(c) for n in m_face_normals for c in n])
         
         #blender_mesh.normals_split_custom_set(m_normals)
         
@@ -806,6 +767,8 @@ class THPS2PsxToScene(bpy.types.Operator):
     filename: StringProperty(name="File Name")
     directory: StringProperty(name="Directory")
     load_tex: BoolProperty(name="Load textures", default=True)
+    load_nodes: BoolProperty(name="Start points and rails", default=True,
+        description="Also import the start points and rails of the level's trigger file (<name>_T.TRG), if it is in the same folder")
     #import_custom_normals: BoolProperty(name="Import custom normals", default=True)
 
     def execute(self, context):
@@ -816,6 +779,14 @@ class THPS2PsxToScene(bpy.types.Operator):
 
         texlib_data = load_texlib_for(filename, directory, context, self, self.load_tex)
         import_psx_th2(filename, directory, context, self, texlib_data, debug_names)
+
+        if self.load_nodes:
+            stem = os.path.splitext(filename)[0]
+            trg_name = find_file_ci(directory, stem + "_T.TRG")
+            if trg_name:
+                from . import_thps2_trg import import_trg
+                starts, rails = import_trg(context, os.path.join(directory, trg_name), stem)
+                self.report({'INFO'}, "{}: {} start points, {} rails".format(trg_name, starts, rails))
 
         return {'FINISHED'}
 

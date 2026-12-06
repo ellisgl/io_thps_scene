@@ -12,17 +12,54 @@ import struct
 import zlib
 from . import thps2_psx as px
 
-MAX_MODEL_VERTICES = 64     # the largest model in the game's levels has 67
+MAX_MODEL_VERTICES = 64     # a model cut from a larger object
+MAX_OBJECT_VERTICES = 255   # an object kept whole as one model (vertex indices are bytes)
 MAX_MODEL_EXTENT = 16000    # game units: vertices are 16-bit, relative to the object
 BLOCKMAP_CELLS = 20         # every level's block map is 20 x 20
 CHUNK_SIZE = 1024           # game units: faces are grouped into models by this grid
 
 TAG_RGBS = 0x73424752       # "RGBs": the colour table of smooth-shaded faces
 
-# Collision (the face's surface flags)
+# Collision (the face's surface flags). The game's collision skips a face whose flags have
+# 0x0001 without 0x0002; 0x0002 faces are trigger zones; bits 9-12 are the surface's class.
+SURFACE_NON_COLLIDABLE = 0x0001
+SURFACE_TRIGGER = 0x0002
 SURFACE_WALLRIDE = 0x0010
 SURFACE_VERT = 0x0040
 SURFACE_NOT_SKATEABLE = 0x0100
+
+# The add-on's collision flags (constants.FACE_FLAGS) for the surface bits they show
+_COLLISION_BITS = ((SURFACE_WALLRIDE, 0x4), (SURFACE_VERT, 0x8), (SURFACE_NOT_SKATEABLE, 0x2),
+                   (SURFACE_TRIGGER, 0x40))
+COLLISION_NON_COLLIDABLE = 0x10
+SURFACE_FROM_COLLISION = SURFACE_NON_COLLIDABLE | SURFACE_TRIGGER | SURFACE_WALLRIDE | SURFACE_VERT | SURFACE_NOT_SKATEABLE
+
+
+def surface_to_collision(surface):
+    """THPS2 surface flags -> the add-on's collision flags."""
+    collision = 0
+    for bit, flag in _COLLISION_BITS:
+        if surface & bit:
+            collision |= flag
+    if surface & (SURFACE_NON_COLLIDABLE | SURFACE_TRIGGER) == SURFACE_NON_COLLIDABLE:
+        collision |= COLLISION_NON_COLLIDABLE
+    return collision
+
+
+def collision_to_surface(collision, surface=0):
+    """The add-on's collision flags -> THPS2 surface flags. `surface` is the face's own
+    surface flags (from an imported level), whose other bits are kept."""
+    out = surface & ~SURFACE_FROM_COLLISION
+    for bit, flag in _COLLISION_BITS:
+        if collision & flag:
+            out |= bit
+    if collision & COLLISION_NON_COLLIDABLE or surface & 3 == 3:
+        out |= SURFACE_NON_COLLIDABLE
+    return out
+
+# Face flag bits an imported face keeps (their meaning is not known; the others say how
+# the face is stored and drawn, and are set from the face)
+CARRIED_FACE_FLAGS = 0x0040 | 0x0100 | 0x0200 | 0x0400 | 0x1000 | 0x2000 | 0x4000 | 0x8000
 
 # Face flag sets, as the game's own levels use them
 FLAGS_TEXTURED = 0x1023
@@ -85,9 +122,10 @@ def name_checksum(name):
 class LevelFace:
     """A face in game coordinates (y points down). `points` are 3 or 4 (x, y, z) in
     perimeter order, wound as the game draws them; `uvs` the texel (u, v) of each point."""
-    __slots__ = ("points", "uvs", "texture", "colors", "surface", "invisible", "group")
+    __slots__ = ("points", "uvs", "texture", "colors", "surface", "invisible", "group", "flags", "normal")
 
-    def __init__(self, points, uvs=None, texture=None, colors=None, surface=0, invisible=False, group=""):
+    def __init__(self, points, uvs=None, texture=None, colors=None, surface=0, invisible=False, group="", flags=None,
+                 normal=None):
         self.points = [tuple(p) for p in points]
         self.uvs = uvs
         self.texture = texture          # texture name checksum, or None
@@ -95,11 +133,19 @@ class LevelFace:
         self.surface = surface
         self.invisible = invisible
         self.group = group              # faces of one group share models (a Blender object)
+        self.flags = flags              # an imported face's own flags: CARRIED_FACE_FLAGS are kept
+        self.normal = normal            # an imported face's own normal (4096 = 1): kept if it still fits
 
 
 class LevelBuilder:
     def __init__(self):
         self.faces = []
+        self.groups = {}            # group -> (origin, model name checksum or None)
+
+    def set_group(self, group, origin=None, name=None):
+        """A group (a Blender object) placed at `origin` (game units): it becomes one model
+        there if it fits (MAX_OBJECT_VERTICES, 16-bit coordinates), named `name`."""
+        self.groups[group] = (origin, name)
 
     def add(self, face):
         if len(face.points) not in (3, 4):
@@ -117,11 +163,13 @@ class LevelBuilder:
         palette = ColorPalette([c for f in self.faces if f.colors and not f.invisible for c in f.colors])
 
         psx = px.Psx()
-        for chunk in self._chunks():
-            model, origin = self._model(chunk, texture_index, palette)
-            psx.objects.append(px.PsxObject(len(psx.models), tuple(int(v) * 4096 for v in origin)))
+        for chunk, origin, name in self._chunks():
+            model, origin = self._model(chunk, texture_index, palette, origin)
+            psx.objects.append(px.PsxObject(len(psx.models), tuple(int(round(v * 4096)) for v in origin)))
             psx.models.append(model)
-            psx.model_names.append(name_checksum("model_{}".format(len(psx.model_names))))
+            if name is None or name in psx.model_names:     # (objects can share an imported model)
+                name = name_checksum("model_{}".format(len(psx.model_names)))
+            psx.model_names.append(name)
         psx.texture_names = textures
         psx.tags = [(TAG_RGBS, palette.table()), (px.TAG_BLOCKMAP, blockmap(psx))]
         # Every object points at the colour table's entries
@@ -132,31 +180,60 @@ class LevelBuilder:
         return psx
 
     def _chunks(self):
-        """Faces in groups of up to MAX_MODEL_VERTICES vertices, close together."""
-        cells = {}
+        """(faces, origin, name) of each model: a group whole where it can be, otherwise its
+        faces in groups of up to MAX_MODEL_VERTICES vertices, close together. Groups come
+        in the order they were added, their faces in theirs."""
+        groups = {}
         for face in self.faces:
-            cx = sum(p[0] for p in face.points) / len(face.points)
-            cy = sum(p[1] for p in face.points) / len(face.points)
-            cz = sum(p[2] for p in face.points) / len(face.points)
-            key = (face.group, int(cx // CHUNK_SIZE), int(cy // CHUNK_SIZE), int(cz // CHUNK_SIZE))
-            cells.setdefault(key, []).append(face)
-        for key in sorted(cells, key=lambda k: (k[0], k[1], k[3], k[2])):
-            chunk, verts = [], set()
-            for face in cells[key]:
-                new = verts | set(face.points)
-                if len(new) > MAX_MODEL_VERTICES and chunk:
-                    yield chunk
-                    chunk, new = [], set(face.points)
-                chunk.append(face)
-                verts = new
-            if chunk:
-                yield chunk
+            groups.setdefault(face.group, []).append(face)
+        for group, faces in groups.items():
+            origin, name = self.groups.get(group, (None, None))
+            if origin is not None and self._fits(faces, origin):
+                yield faces, origin, name
+                continue
+            cells = {}
+            for face in faces:
+                cx = sum(p[0] for p in face.points) / len(face.points)
+                cy = sum(p[1] for p in face.points) / len(face.points)
+                cz = sum(p[2] for p in face.points) / len(face.points)
+                cells.setdefault((int(cx // CHUNK_SIZE), int(cy // CHUNK_SIZE), int(cz // CHUNK_SIZE)), []).append(face)
+            first = True
+            for key in sorted(cells, key=lambda k: (k[0], k[2], k[1])):
+                chunk, verts = [], set()
+                for face in cells[key]:
+                    new = verts | set(face.points)
+                    if len(new) > MAX_MODEL_VERTICES and chunk:
+                        yield chunk, None, name if first else None
+                        first = False
+                        chunk, new = [], set(face.points)
+                    chunk.append(face)
+                    verts = new
+                if chunk:
+                    yield chunk, None, name if first else None
+                    first = False
 
-    def _model(self, faces, texture_index, palette):
+    @staticmethod
+    def _fits(faces, origin):
+        local = set()
+        for face in faces:
+            for p in face.points:
+                v = tuple(int(round(p[k] - origin[k])) for k in range(3))
+                if any(abs(c) > MAX_MODEL_EXTENT for c in v):
+                    return False
+                local.add(v)
+        return len(local) <= MAX_OBJECT_VERTICES
+
+    def _model(self, faces, texture_index, palette, origin=None):
         points = [p for f in faces for p in f.points]
         lo = [min(p[k] for p in points) for k in range(3)]
         hi = [max(p[k] for p in points) for k in range(3)]
-        origin = [int(round((lo[k] + hi[k]) / 2)) for k in range(3)]
+        if origin is None:
+            # Vertices are whole units from their object, whose position has a fraction
+            # (1/4096): the origin takes the fraction of the first point, so the faces of an
+            # imported object (whose points share their object's fraction) land where they were
+            first = points[0]
+            origin = [round((lo[k] + hi[k]) / 2) + (first[k] - round(first[k])) for k in range(3)]
+        origin = [round(v * 4096) / 4096 for v in origin]
         if any(hi[k] - lo[k] > 2 * MAX_MODEL_EXTENT for k in range(3)):
             raise ValueError("A face is larger than {} game units; split it".format(2 * MAX_MODEL_EXTENT))
         model = px.PsxModel()
@@ -172,7 +249,7 @@ class LevelBuilder:
                     index[local] = len(model.vertices)
                     model.vertices.append(local + (0,))
                 ids.append(index[local])
-            model.normals.append(_normal([model.vertices[i] for i in ids[:3]]) + (0,))
+            model.normals.append(_kept_normal(face.normal, _normal([model.vertices[i] for i in ids[:3]])) + (0,))
             model.faces.append(self._face(face, ids, len(model.normals) - 1, texture_index, palette))
         model.compute_bounds()
         model.unknown_1 = int(round(max(math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) for v in model.vertices) * 4096))
@@ -188,6 +265,8 @@ class LevelBuilder:
             flags = FLAGS_TEXTURED_SMOOTH if smooth else FLAGS_TEXTURED
         else:
             flags = FLAGS_PLAIN_SMOOTH if smooth else FLAGS_PLAIN
+        if face.flags is not None and not face.invisible:
+            flags = (flags & ~CARRIED_FACE_FLAGS) | (face.flags & CARRIED_FACE_FLAGS)
         if tri:
             flags |= px.FACE_TRIANGLE
         out = px.PsxFace(flags, tuple(ids) + ((0,) if tri else ()))
@@ -225,6 +304,17 @@ def _normal(v):
     if length == 0:
         return (0, -4096, 0)
     return tuple(int(round(-x * 4096 / length)) for x in c)
+
+
+def _kept_normal(stored, computed):
+    """An imported face's own normal while it still agrees with the face (it was made by the
+    game's tools, and the collision reads it), else the one computed from the points."""
+    if stored is None or not any(stored):
+        return computed
+    stored = tuple(int(round(c)) for c in stored)
+    length = math.sqrt(sum(c * c for c in stored))
+    dot = sum(a * b for a, b in zip(stored, computed)) / (length * 4096)
+    return stored if dot > 0.999 else computed
 
 
 def _byte(v):

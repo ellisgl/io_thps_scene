@@ -10,6 +10,7 @@
 
 import bpy
 import bmesh
+import json
 import math
 import os
 import re
@@ -25,6 +26,11 @@ MAX_NODE_NAME = 31
 DEFAULT_BASE = "SkCust"
 DEFAULT_SLOT = "12"         # Warehouse, the first level of the career
 TWO_PLAYER_TYPES = ("Player2", "Multiplayer", "Team")
+RAIL_TRIGGER_PROP = "thps2_rail_trigger"   # curve: the rail's trigger word (kind, players, off)
+RESTART_SCRIPT_PROP = "thps2_restart_script"  # restart empty: an imported restart's script (JSON)
+MAX_RESTART_NAMES = 19      # the game keeps up to 19 names for its restart menu
+AUTOEXEC_PROP = "thps2_autoexec"            # scene: an imported level's autoexec script (JSON)
+NODE_INDEX_PROP = "thps2_node_index"        # restart empty: its node's place in the imported file
 
 
 # METHODS
@@ -101,20 +107,20 @@ def material_image(mat):
     return None
 
 
-def _power_of_two(n):
-    p = 1
-    while p * 2 <= min(n, lv.MAX_TEXTURE_SIZE):
-        p *= 2
-    return p
+def fitted_size(width, height):
+    """The size an image is written at: as it is, or scaled down to fit 256 x 256 (texture
+    coordinates are bytes). The game's own textures are not all powers of two."""
+    scale = min(1.0, lv.MAX_TEXTURE_SIZE / max(width, height))
+    return max(1, int(width * scale)), max(1, int(height * scale))
 
 
 def image_pixels(image, warnings):
-    """(width, height, rows from the top as (r, g, b, a) bytes) for `image`, scaled down to
-    a power of two up to 256 on a side if it is not one already."""
+    """(width, height, rows from the top as (r, g, b, a) bytes) for `image`, scaled down
+    to fit 256 x 256 if it is larger."""
     width, height = image.size
     if width == 0 or height == 0:
         raise ValueError("Image {} has no pixels (is its file missing?)".format(image.name))
-    new_w, new_h = _power_of_two(width), _power_of_two(height)
+    new_w, new_h = fitted_size(width, height)
     source = image
     if (new_w, new_h) != (width, height):
         warnings.append("Image {} ({}x{}) was scaled to {}x{}".format(image.name, width, height, new_w, new_h))
@@ -173,16 +179,6 @@ def _texels(uvs, width, height):
     return list(zip(out[0], out[1])), clamped
 
 
-def _surface(collision):
-    if collision & FACE_FLAGS["mFD_WALL_RIDABLE"]:
-        return lv.SURFACE_WALLRIDE
-    if collision & FACE_FLAGS["mFD_VERT"]:
-        return lv.SURFACE_VERT
-    if collision & FACE_FLAGS["mFD_NOT_SKATABLE"]:
-        return lv.SURFACE_NOT_SKATEABLE
-    return 0
-
-
 def _color_layer(bm, mesh):
     """The loop colour layer to use: "color" (the PSX importer's), else the active one."""
     names = ["color"]
@@ -197,6 +193,10 @@ def _color_layer(bm, mesh):
 
 
 def mesh_faces(context, ob, builder, textures, counts, warnings):
+    # The object becomes one model at its own location where it fits. (An imported model's
+    # own name is not given back: the game treats some named models specially, which made
+    # the skater's runs differ from the stock levels'.)
+    builder.set_group(ob.name, origin=blender_to_game(ob.matrix_world.translation))
     depsgraph = context.evaluated_depsgraph_get()
     evaluated = ob.evaluated_get(depsgraph)
     mesh = evaluated.to_mesh()
@@ -213,6 +213,8 @@ def mesh_faces(context, ob, builder, textures, counts, warnings):
         color_layer = _color_layer(bm, mesh)
         collision_layer = bm.faces.layers.int.get("collision_flags")
         flags_layer = bm.faces.layers.int.get("thps2_face_flags")
+        surface_layer = bm.faces.layers.int.get("thps2_surface")
+        normal_layer = bm.faces.layers.float_vector.get("thps2_normal")
         materials = [slot.material for slot in ob.material_slots]
         for f in bm.faces:
             mat = materials[f.material_index] if f.material_index < len(materials) else None
@@ -221,8 +223,6 @@ def mesh_faces(context, ob, builder, textures, counts, warnings):
                 (mat is not None and mat.name.startswith("THPS2_Invisible"))
                 or (flags_layer and f[flags_layer] & lv.FLAGS_INVISIBLE)
                 or collision & FACE_FLAGS["mFD_INVISIBLE"])
-            if collision & FACE_FLAGS["mFD_NON_COLLIDABLE"]:
-                counts["non_collidable"] += 1
             loops = list(f.loops)[::-1]           # the game winds faces the other way
             points = [blender_to_game(l.vert.co) for l in loops]
             texture = texels = None
@@ -237,8 +237,11 @@ def mesh_faces(context, ob, builder, textures, counts, warnings):
             colors = None
             if color_layer is not None:
                 colors = [tuple(max(0, min(255, round(c * 128))) for c in tuple(l[color_layer])[:3]) for l in loops]
-            builder.add(lv.LevelFace(points, uvs=texels, texture=texture, colors=colors,
-                                     surface=_surface(collision), invisible=invisible, group=ob.name))
+            surface = lv.collision_to_surface(collision, f[surface_layer] if surface_layer else 0)
+            builder.add(lv.LevelFace(points, uvs=texels, texture=texture, colors=colors, surface=surface,
+                                     invisible=invisible, group=ob.name,
+                                     flags=f[flags_layer] if flags_layer else None,
+                                     normal=tuple(f[normal_layer]) if normal_layer else None))
             counts["faces"] += 1
         bm.free()
     finally:
@@ -261,36 +264,77 @@ def restart_yaw(ob):
     return int(round(-angle * 4096 / (2 * math.pi))) % 4096
 
 
+def restart_commands(ob, level, menu):
+    """The script of a restart: an imported restart's own (its level name and restart menu
+    replaced), or the one RestartNode writes."""
+    stored = ob.get(RESTART_SCRIPT_PROP)
+    if not stored:
+        return None
+    try:
+        commands = tg.script_from_json(json.loads(stored))
+    except (ValueError, TypeError, IndexError):
+        return None
+    out = []
+    for opcode, operand in commands:
+        if opcode == tg.OP_LOAD_LEVEL:
+            operand = level
+        elif opcode == tg.OP_RESTART_NAMES:
+            operand = list(menu)
+        out.append((opcode, operand))
+    return out
+
+
 def restart_nodes(restarts, level, warnings):
-    """(nodes, one-player start name, two-player start name)."""
-    names, nodes = set(), []
+    """(nodes, one-player start name, two-player start name). Imported restarts keep their
+    trigger file order and their names, duplicates included: the game takes the first node
+    of a name, so a stock level's starts stay where they were. New restarts follow them,
+    primary first, and get names of their own."""
+    taken, named = set(), []
     def unique(name):
         base, n = name, 2
-        while name.lower() in names:
+        while name.lower() in taken:
             suffix = "_{}".format(n)
             name = base[:MAX_NODE_NAME - len(suffix)] + suffix
             n += 1
-        names.add(name.lower())
+        taken.add(name.lower())
         return name
+    def order(ob):
+        index = ob.get(NODE_INDEX_PROP)
+        if index is not None:
+            return (0, index, False, "")
+        return (1, 0, not ob.thug_restart_props.primary_restart, ob.name)
     p1 = p2 = None
-    ordered = sorted(restarts, key=lambda ob: (not ob.thug_restart_props.primary_restart, ob.name))
-    for ob in ordered:
+    for ob in sorted(restarts, key=order):
         props = ob.thug_restart_props
         name = props.restart_name or ob.name
         if props.restart_type == "Horse" and not name.lower().startswith("ho_"):
             name = "Ho_" + name
-        name = unique(_ascii_name(name))
-        position = blender_to_game(ob.matrix_world.translation)
-        nodes.append(tg.RestartNode(name, position, (0, restart_yaw(ob), 0), level=level, names=[name]))
+        name = _ascii_name(name)
+        if ob.get(NODE_INDEX_PROP) is not None:
+            taken.add(name.lower())
+        else:
+            name = unique(name)
+        named.append((ob, name))
         if p1 is None and props.restart_type == "Player1":
             p1 = name
         if p2 is None and props.restart_type in TWO_PLAYER_TYPES:
             p2 = name
-    if nodes and p1 is None:
-        p1 = nodes[0].name
+    if named and p1 is None:
+        p1 = named[0][1]
         warnings.append("No Player 1 restart: the game starts at {}".format(p1))
-    if nodes and p2 is None:
+    if named and p2 is None:
         p2 = p1
+    # The restart menu: the one-player start first
+    menu = sorted(dict.fromkeys(name for _ob, name in named), key=lambda n: n != p1)
+    if len(menu) > MAX_RESTART_NAMES:
+        warnings.append("The game's restart menu holds {} restarts; {} are left out of it".format(
+            MAX_RESTART_NAMES, len(menu) - MAX_RESTART_NAMES))
+        menu = menu[:MAX_RESTART_NAMES]
+    nodes = []
+    for ob, name in named:
+        position = blender_to_game(ob.matrix_world.translation)
+        nodes.append(tg.RestartNode(name, position, (0, restart_yaw(ob), 0), level=level, names=menu,
+                                    commands=restart_commands(ob, level, menu)))
     return nodes, p1, p2
 
 
@@ -304,7 +348,7 @@ def curve_rails(ob):
             points = [p.co.to_3d() for p in spline.points]
         chain = [blender_to_game(ob.matrix_world @ co) for co in points]
         if len(chain) >= 2:
-            rails.append((chain, spline.use_cyclic_u))
+            rails.append((chain, spline.use_cyclic_u, int(ob.get(RAIL_TRIGGER_PROP, 0)) & 0xffff))
     return rails
 
 
@@ -317,20 +361,22 @@ def mesh_autorails(ob):
         if closed:
             chain = chain[:-1]
         if len(chain) >= 2:
-            rails.append((chain, closed))
+            rails.append((chain, closed, 0))
     return rails
 
 
-def rail_nodes(rails, first_index):
+def rail_nodes(rails, first_index, extended):
+    """Rail nodes for `rails` ((points, closed, trigger word) each), numbered from
+    `first_index`, in the layout of the replaced level (see tg.rail_nodes_extended)."""
     nodes = []
-    for chain, closed in rails:
+    for chain, closed, trigger in rails:
         start = first_index + len(nodes)
         for i, position in enumerate(chain):
             if i + 1 < len(chain):
                 links = [start + i + 1]
             else:
                 links = [start] if closed else []
-            nodes.append(tg.RailNode(position, links))
+            nodes.append(tg.RailNode(position, links, trigger=trigger, extended=extended))
     return nodes
 
 
@@ -340,7 +386,7 @@ def rail_nodes(rails, first_index):
 def build_level(context, objects, base, slot, keep_objects=False):
     """(level Psx, texture library Psx, Trg, warnings, summary) for `objects`."""
     warnings = []
-    counts = {"faces": 0, "non_collidable": 0, "clamped": 0}
+    counts = {"faces": 0, "clamped": 0}
     builder = lv.LevelBuilder()
     textures = TextureCache()
     rails = []
@@ -352,8 +398,6 @@ def build_level(context, objects, base, slot, keep_objects=False):
             rails += curve_rails(ob)
     if not builder.faces:
         raise ValueError("Nothing to export: no visible mesh faces")
-    if counts["non_collidable"]:
-        warnings.append("{} non-collidable faces were exported as solid (THPS2's flag for them is not known)".format(counts["non_collidable"]))
     if counts["clamped"]:
         warnings.append("{} faces repeat their texture more than a byte of texture coordinates holds; their UVs were clamped".format(counts["clamped"]))
 
@@ -365,13 +409,57 @@ def build_level(context, objects, base, slot, keep_objects=False):
 
     nodes, p1, p2 = restart_nodes(restarts, base, warnings)
     trg = tg.Trg()
-    objects_file = slot.base + "_O" if keep_objects else None
-    trg.nodes = [tg.AutoexecNode(p1, p2, base + "_L", objects_file)] + nodes
-    trg.nodes += rail_nodes(rails, len(trg.nodes))
+    trg.nodes = [autoexec_node(context.scene, slot, base, p1, p2, keep_objects)] + nodes
+    trg.nodes += rail_nodes(rails, len(trg.nodes), tg.rail_nodes_extended(slot.index))
     trg.nodes.append(tg.TerminatorNode())
     summary = "{} faces in {} models, {} textures, {} start points, {} rails".format(
         counts["faces"], len(level.models), len(library.textures), len(nodes), len(rails))
     return level, library, trg, warnings, summary
+
+
+def _is_file(name, suffix):
+    return isinstance(name, str) and name.lower().endswith(suffix)
+
+
+def autoexec_node(scene, slot, base, p1, p2, keep_objects):
+    """Node 0. For a scene with an imported level, that level's own autoexec script (its fog
+    colour, its vehicles, ...) with the start points and texture library swapped for this
+    level's; its objects file and texture library stay when `keep_objects` is set (the
+    objects are textured from it). Otherwise the start points, this level's texture
+    library and, with `keep_objects`, the replaced level's objects and textures."""
+    stored = scene.get(AUTOEXEC_PROP)
+    commands = None
+    if stored:
+        try:
+            commands = tg.script_from_json(json.loads(stored))
+        except (ValueError, TypeError, IndexError):
+            commands = None
+    if commands is None:
+        libraries = [slot.base + "_L", base + "_L"] if keep_objects else [base + "_L"]
+        return tg.AutoexecNode(p1, p2, libraries, slot.base + "_O" if keep_objects else None)
+    out, library_added = [], False
+    for opcode, operand in commands:
+        if opcode == tg.OP_START_RESTART:
+            operand = p1
+        elif opcode == tg.OP_TWO_PLAYER_RESTART:
+            operand = p2
+        elif opcode == tg.OP_LOAD_RESOURCE and (_is_file(operand, "_l") or _is_file(operand, "_l2")):
+            if keep_objects:
+                out.append((opcode, operand))
+            if not library_added:
+                out.append((opcode, base + "_L"))
+                library_added = True
+            continue
+        elif opcode in (tg.OP_LOAD_RESOURCE, tg.OP_OBJECTS_NAME) and _is_file(operand, "_o") and not keep_objects:
+            continue
+        out.append((opcode, operand))
+    if not any(op == tg.OP_START_RESTART for op, _ in out):
+        out.insert(0, (tg.OP_START_RESTART, p1))
+    if not any(op == tg.OP_TWO_PLAYER_RESTART for op, _ in out):
+        out.insert(1, (tg.OP_TWO_PLAYER_RESTART, p2))
+    if not library_added:
+        out.append((tg.OP_LOAD_RESOURCE, base + "_L"))
+    return tg.ScriptNode(tg.NODE_AUTOEXEC, out)
 
 
 def write_mod(folder, mod_name, slot, base, level, library, trg):
@@ -406,7 +494,8 @@ class THPS2SceneToLevel(bpy.types.Operator):
         description="The level's file names (<name>.PSX, <name>_L.PSX), at most 6 letters or digits")
     only_selected: BoolProperty(name="Selection Only", default=False)
     keep_objects: BoolProperty(name="Keep the Level's Objects", default=False,
-        description="Also load the replaced level's objects file (_O.PSX). They are placed for that level, not this one")
+        description="Also load the replaced level's objects (_O.PSX) and their textures. They are placed for that level: "
+                    "turn this on for an edited copy of the same level")
 
     @classmethod
     def poll(cls, context):
