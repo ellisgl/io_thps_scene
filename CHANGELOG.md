@@ -1,5 +1,24 @@
 # 5 December 2026
 
+## THPS2 custom levels for THPSource2
+* New exporter: File > Export > THPS2 Level (THPSource2 Mod). It writes the scene as a level that replaces one of the game's 13 levels. The output is a THPSource2 mod (`Mods/<mod>/mod.ini` and `Data/`) holding the level's geometry (`<name>.PSX`), its textures (`<name>_L.PSX`) and the replaced level's trigger file (`<level>_T.TRG`). The level list is read from your `THawk2.exe`.
+** Meshes are cut into small models, each with at most 64 vertices, as the game's own levels are. The block map the game uses to find nearby models is generated too.
+** Faces keep their textures, UVs, vertex colours (smooth or flat) and surfaces (wallride, vert, not skatable, invisible).
+** Images are scaled to a power of two (at most 256) and cut to 16- or 256-colour palettes. A 256 x 256 image takes a fraction of a second.
+** Restart empties become start points. The empty's −Y axis is the way the skater faces. Rail curves and autorail edges become rails, closed loops included.
+* Checked in THPSource2, headless, on a level exported from Blender:
+** The level loads, its geometry and textures are drawn, and the skater stands on the floor. Texture repeats, wallride walls and smooth vertex colours (textured and plain) work.
+** The skater starts at the Player 1 restart, facing its −Y axis.
+** In a scripted run, the skater grinds an exported rail from end to end.
+* New pure-Python format modules:
+** `thps2_psx.py` reads and writes PSX v4 files. All 282 PSX files of the game are written back byte for byte.
+** `thps2_trg.py` reads and writes TRG files. All 32 are written back byte for byte, and its node builders reproduce the Warehouse's own autoexec, restart and rail nodes exactly.
+** `thps2_level.py` builds levels and texture libraries.
+* Not supported yet:
+** Non-collidable faces are exported as solid, with a warning, because THPS2's flag for them is not known.
+** Gaps, goal items and other trigger scripts are not written.
+** Faces can't use the terrain sound bits.
+
 ## THPS2 custom park (.prk) export and editing
 * New exporter: File > Export > THPS2 Custom Park (.prk). It writes the park's pieces from their objects.
 ** Each piece's location and Z rotation give its cell, layer and quarter turn, snapped to the grid. You can move, turn, duplicate and delete pieces like any other object.

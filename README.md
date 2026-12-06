@@ -28,6 +28,28 @@ To edit a park, move, turn (about Z, in quarter turns), duplicate or delete its 
 
 File > Export > THPS2 Custom Park (.prk) writes the park. Export stops on anything the park editor would refuse, such as overlapping pieces or pieces outside the grid; the console lists every problem. THPSource2 keeps custom parks in its `Saves` folder.
 
+## THPS2 custom levels (THPSource2)
+File > Export > THPS2 Level (THPSource2 Mod) writes the scene as a level that takes the place of one of the game's levels. The result is a THPSource2 mod: a folder in THPSource2's `Mods` folder holding `mod.ini` and a `Data` folder. Pick the replaced level in the game to play yours. To get the original level back, turn the mod off or delete its folder.
+
+The export uses the same THPS2 Executable preference as the parks, to list the game's levels. Its options are:
+
+* **Mods Folder:** THPSource2's `Mods` folder. It defaults to the one next to the game data, if your executable is in THPSource2's `Data/Game` folder.
+* **Mod Name:** the mod's folder name, which THPSource2 also shows.
+* **Replaces:** the game level your level takes the place of.
+* **File Name:** your level's file names, up to 6 letters or digits. The level is written as `<name>.PSX` and its textures as `<name>_L.PSX`. The trigger file is written as the replaced level's `_T.TRG`.
+
+What the export reads from the scene:
+
+* **Geometry:** every visible mesh. Modifiers are applied and faces with more than 4 corners are split into triangles.
+* **Textures:** the image of each face's material, taken from the THUG texture slot or else the first Image Texture node. Images are scaled to a power of two, up to 256 x 256, and cut to 16 or 256 colours. Transparent pixels stay transparent.
+* **Texture coordinates:** the active UV map. A face can repeat its texture, but only within 256 texels; a face that repeats it further has its UVs clamped, and you get a warning.
+* **Vertex colours:** the `color` attribute (which the THPS2 importer makes) or the active colour attribute. 1.0 is the texture's own brightness.
+* **Surfaces:** the face's collision flags. Wallride, vert and not skatable carry over. Invisible faces, and faces with the `THPS2_Invisible` material, are solid but not drawn. Non-collidable faces are exported as solid, with a warning, because THPS2's flag for them is not known.
+* **Start points:** Restart empties. The empty's −Y axis is the way the skater faces. The first Player 1 restart is where one-player games start, and the first Player 2 or Multiplayer restart is where the second player starts. Horse restarts are named with the `Ho_` prefix the game uses for them. You need at least one restart.
+* **Rails:** curves set to Rail, and mesh edges marked as autorails. Closed curves and closed loops of edges make closed rails.
+
+By default the replaced level's objects file (`_O.PSX`) is not loaded, because its objects are placed for that level. The trigger file holds only your start points and rails. None of the replaced level's other nodes are written, such as its goal items, scripts and sounds.
+
 ## What does not work still
 
 Visualization of surface flags is still disabled. Its drawing code has been ported from the old BGL API (Blender OpenGL, removed in Blender 5.0) to the `gpu` module, but it has not been tested yet, so it stays off behind `DRAW_COLLISION_OVERLAY` in `ui_draw.py`.

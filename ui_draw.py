@@ -10,6 +10,7 @@ from . import_park import ImportTHUGPrk
 from . import_thps2 import THPS2PsxToScene
 from . import_thps2_park import THPS2PrkToScene
 from . export_thps2_park import THPS2SceneToPrk, THPS2_MT_ParkMenu
+from . export_thps2_level import THPS2SceneToLevel
 from . tex import THUGImgToImages
 from . qb import THUGImportLevelQB
 from . skeleton import THUGImportSkeleton
@@ -269,6 +270,7 @@ def export_menu_func(self, context):
     self.layout.operator(SceneToTHPSLevel.bl_idname, text=SceneToTHPSLevel.bl_label, icon='PLUGIN')
     self.layout.operator(SceneToTHPSModel.bl_idname, text=SceneToTHPSModel.bl_label, icon='PLUGIN')
     self.layout.operator(THPS2SceneToPrk.bl_idname, text=THPS2SceneToPrk.bl_label, icon='PLUGIN')
+    self.layout.operator(THPS2SceneToLevel.bl_idname, text=THPS2SceneToLevel.bl_label, icon='PLUGIN')
 #----------------------------------------------------------------------------------
 def add_menu_func(self, context):
     self.layout.menu(THUG_MT_PresetsMenu.bl_idname, text="THUG", icon='PLUGIN')
