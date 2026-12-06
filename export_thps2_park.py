@@ -12,7 +12,7 @@ import os
 from bpy.props import *
 from bpy_extras.io_utils import ExportHelper
 from . import thps2_park as tp
-from . import_thps2_park import (PIECE_PROP, park_library, load_library, park_data,
+from . import_thps2_park import (PIECE_PROP, hide_between_pieces, park_library, load_library, park_data,
     stored_park, store_park_data, park_collections, new_piece_object, set_piece_cell,
     piece_gap_ends, build_floor, game_to_blender, blender_to_game)
 
@@ -186,8 +186,8 @@ class THPS2SceneToPrk(bpy.types.Operator, ExportHelper):
 
 
 class THPS2ParkUpdate(bpy.types.Operator):
-    """Snap the park's pieces to the grid, check them as the park editor would, and rebuild
-    the floor under them"""
+    """Snap the park's pieces to the grid, check them as the park editor would, rebuild the
+    floor under them and hide the faces between them"""
     bl_idname = "object.thps2_park_update"
     bl_label = "Snap Pieces and Rebuild Floor"
     bl_options = {'REGISTER', 'UNDO'}
@@ -210,11 +210,14 @@ class THPS2ParkUpdate(bpy.types.Operator):
             return {'CANCELLED'}
         snap_objects(lib, park, pieces)
         meshes = load_library(context, self, lib)
+        context.view_layer.update()
+        hidden = hide_between_pieces(lib, meshes, objects)
         name = park_name(context.scene) or "Park"
         _coll, _pieces_coll, floor_coll = park_collections(context, name)
         count = build_floor(lib, meshes, park, floor_coll)
         if not warnings:
-            self.report({'INFO'}, "{} pieces on the grid, {} floor pieces".format(len(pieces), count))
+            self.report({'INFO'}, "{} pieces on the grid, {} floor pieces, {} faces hidden between pieces".format(
+                len(pieces), count, hidden))
         return {'FINISHED'}
 
 

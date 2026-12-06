@@ -6,6 +6,7 @@
 # under them and the surroundings for the park's size (SKED<n>_W<size>.PSX).
 # The format and layout rules are in thps2_park.py; export is in export_thps2_park.py.
 
+import bmesh
 import bpy
 import math
 import os
@@ -17,6 +18,7 @@ from . import_thps2 import import_psx_th2, load_texlib_for, find_file_ci, empty_
 PARK_PROP = "thps2_park"            # scene: the park as it was last read or written
 PIECE_PROP = "thps2_piece"          # object: theme piece id (= model index in SKED<n>.PSX)
 GAPS_PROP = "thps2_gaps"            # object: the gap ends on the piece, as item, end, item, end, ...
+HIDDEN_PROP = "thps2_hidden_faces" # object: the piece has its own mesh, its library mesh less the faces the game hides
 GAME_SCALE = 2.25                   # game units per Blender unit (from_thps_coords)
 
 
@@ -202,6 +204,49 @@ def piece_gap_ends(ob):
     return [(flat[i], flat[i + 1]) for i in range(0, len(flat) - 1, 2)]
 
 
+def hide_between_pieces(lib, meshes, objects):
+    """Gives each piece in `objects` the faces the game builds for it: a piece whose wall
+    faces are covered by a neighbour's (tp.hidden_faces) gets its own copy of its library
+    mesh without them; the others link the library mesh again. Returns the faces hidden."""
+    for ob in objects:
+        if ob.get(HIDDEN_PROP):
+            old = ob.data
+            ob.data = meshes[ob[PIECE_PROP]]
+            del ob[HIDDEN_PROP]
+            if old.users == 0:
+                bpy.data.meshes.remove(old)
+    pieces, by_name = [], {}
+    for ob in objects:
+        if ob.type != 'MESH' or ob.get("thps2_floor"):
+            continue
+        world = ob.matrix_world
+        turn = world.to_3x3()
+        origin = blender_to_game((0, 0, 0))
+        faces = []
+        for poly in ob.data.polygons:
+            points = [blender_to_game(world @ ob.data.vertices[i].co) for i in poly.vertices]
+            n = blender_to_game(turn @ poly.normal)
+            faces.append((poly.index, points, tuple(n[k] - origin[k] for k in range(3))))
+        pieces.append((ob.name, lib.tables.kind(ob[PIECE_PROP], lib.theme), faces))
+        by_name[ob.name] = ob
+    hidden = {}
+    for name, index in tp.hidden_faces(pieces):
+        hidden.setdefault(name, set()).add(index)
+    for name, indices in hidden.items():
+        ob = by_name[name]
+        mesh = ob.data.copy()
+        mesh.name = "{} (hidden)".format(ob.data.name)
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[bm.faces[i] for i in indices], context='FACES_ONLY')
+        bm.to_mesh(mesh)
+        bm.free()
+        ob.data = mesh
+        ob[HIDDEN_PROP] = True
+    return sum(len(v) for v in hidden.values())
+
+
 def park_collections(context, name, create=True):
     """The park's collection and its Pieces and Floor children."""
     park_name = "THPS2 Park {}".format(name)
@@ -234,7 +279,7 @@ def build_floor(lib, meshes, park, collection):
     return count
 
 
-def import_park(context, operator, filepath, load_tex=True, with_floor=True, with_world=True):
+def import_park(context, operator, filepath, load_tex=True, with_floor=True, with_world=True, hide_faces=True):
     park = tp.Park.load(filepath)
     lib = park_library(context, park.theme, os.path.dirname(filepath))
     meshes = load_library(context, operator, lib, load_tex)
@@ -246,12 +291,15 @@ def import_park(context, operator, filepath, load_tex=True, with_floor=True, wit
     _coll, pieces_coll, floor_coll = park_collections(context, name)
 
     gaps = tp.gaps_by_piece(park)
-    counts = {"pieces": 0, "floor": 0, "world": 0}
+    counts = {"pieces": 0, "floor": 0, "world": 0, "hidden": 0}
     for p in tp.layout(park, lib.tables, lib.shapes):
         if p.is_floor:
             continue
         new_piece_object(lib, meshes, p, pieces_coll, gaps.get((p.x, p.z, p.layer), []))
         counts["pieces"] += 1
+    if hide_faces:
+        bpy.context.view_layer.update()
+        counts["hidden"] = hide_between_pieces(lib, meshes, list(pieces_coll.objects))
     if with_floor:
         counts["floor"] = build_floor(lib, meshes, park, floor_coll)
     else:
@@ -281,17 +329,20 @@ class THPS2PrkToScene(bpy.types.Operator):
         description="Build the floor and risers the game generates under the park's pieces")
     with_world: BoolProperty(name="Surroundings", default=True,
         description="Import the surroundings the game puts around a park of this size")
+    hide_faces: BoolProperty(name="Hide Faces Between Pieces", default=True,
+        description="Leave out the wall faces neighbouring pieces turn to each other, as the game does")
 
     def execute(self, context):
         filepath = os.path.join(self.directory, self.filename)
         try:
-            park, counts = import_park(context, self, filepath, self.load_tex, self.with_floor, self.with_world)
+            park, counts = import_park(context, self, filepath, self.load_tex, self.with_floor, self.with_world,
+                                       self.hide_faces)
         except (tp.ParkFormatError, OSError) as e:
             self.report({'ERROR'}, str(e))
             return {'CANCELLED'}
         width, depth = park.size
-        self.report({'INFO'}, "Imported {}: {} park, {}x{}, {} pieces, {} floor pieces".format(
-            self.filename, tp.THEME_NAMES[park.theme], width, depth, counts["pieces"], counts["floor"]))
+        self.report({'INFO'}, "Imported {}: {} park, {}x{}, {} pieces, {} floor pieces, {} faces hidden between pieces".format(
+            self.filename, tp.THEME_NAMES[park.theme], width, depth, counts["pieces"], counts["floor"], counts["hidden"]))
         return {'FINISHED'}
 
     def invoke(self, context, event):

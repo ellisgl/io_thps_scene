@@ -432,18 +432,21 @@ def restart_nodes(restarts, level, warnings):
     if named and p2 is None:
         p2 = p1
     # The restart menu: the one-player start first
-    menu = sorted(dict.fromkeys(name for _ob, name in named), key=lambda n: n != p1)
-    if len(menu) > MAX_RESTART_NAMES:
-        warnings.append("The game's restart menu holds {} restarts; {} are left out of it".format(
-            MAX_RESTART_NAMES, len(menu) - MAX_RESTART_NAMES))
-        menu = menu[:MAX_RESTART_NAMES]
-    nodes = []
+    full_menu = sorted(dict.fromkeys(name for _ob, name in named), key=lambda n: n != p1)
+    menu = full_menu[:MAX_RESTART_NAMES]
+    exported = [n for _ob, n in named]
+    nodes, generated = [], False
     for ob, name in named:
         position = blender_to_game(ob.matrix_world.translation)
-        node = tg.RestartNode(name, position, (0, restart_yaw(ob), 0), level=level, names=menu,
-                              commands=restart_commands(ob, level, menu, (n for _ob, n in named)))
+        commands = restart_commands(ob, level, menu, exported)
+        if commands is None or any(op == tg.OP_RESTART_NAMES and operand == menu for op, operand in commands):
+            generated = True        # (this restart shows the menu made here, not its own)
+        node = tg.RestartNode(name, position, (0, restart_yaw(ob), 0), level=level, names=menu, commands=commands)
         node.source = ob
         nodes.append(node)
+    if generated and len(full_menu) > MAX_RESTART_NAMES:
+        warnings.append("The game's restart menu holds {} restarts; {} are left out of it".format(
+            MAX_RESTART_NAMES, len(full_menu) - MAX_RESTART_NAMES))
     return nodes, p1, p2
 
 

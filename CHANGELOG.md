@@ -1,3 +1,10 @@
+# 6 December 2026
+
+## Surface flag overlay, park faces, restart menu
+* The surface flag overlay works again. It is drawn with the `gpu` module's built-in shaders in place of the old BGL code, and shows when the face collision colours toggle is on. Face colours, kill zones (drawn as trigger faces), autorail edges, rail connections and light volumes are drawn. The overlay is rebuilt only when a drawn object or its data changes, not on every redraw. `bglx.py` is gone.
+* THPS2 park import: like the game, the import now leaves out the wall faces that neighbouring pieces turn to each other (THPSource2's `out_remove_hidden`). Faces count as hidden when a facing, coplanar face of a neighbour covers them, leaving less than 301 square units, or at most 1/32 of the face. Pieces of kind 1 and floor pieces are left alone, as in the game. A piece with hidden faces gets its own mesh; the option **Hide Faces Between Pieces** turns it off. Snap Pieces and Rebuild Floor hides them again after moving pieces. In the 50 stock parks, about half of the piece faces are hidden (1244 of 2468 in PARK0), and every park still exports byte for byte.
+* THPS2 level export: the warning that the restart menu was cut to 19 names now shows only when a restart uses the menu the export makes. A level whose restarts all keep their own menus no longer gets it. Skate Heaven still does, because one of its restarts (`Re_2P`) has a malformed menu and falls back to the made one.
+
 # 5 December 2026
 
 ## THPS2 stock levels: the whole trigger file kept
@@ -70,7 +77,7 @@
 ** Library pieces are loaded once per .blend file into an excluded "THPS2 Library SKED<n>" collection. Placed pieces link their meshes.
 ** The park's header, gaps and trailing table are stored on the scene (`thps2_park`), ready for export. Each piece object stores its piece id, cell, layer and rotation.
 ** The park reader and writer (`thps2_park.py`) round-trips all 50 stock parks byte for byte. All 50 import without overlapping or out-of-grid pieces.
-** Not imported yet: rails (`_T.TRG`), gaps and start points as objects. The game also hides faces between neighbouring pieces, and the importer does not.
+** Not imported yet: rails (`_T.TRG`), gaps and start points as objects.
 * THPS2 `.psx` import:
 ** Texture libraries (`_l.psx`, `_l2.psx`) are found regardless of filename case.
 ** Imported materials now get their node trees, so textures show in the viewport.
@@ -79,7 +86,7 @@
 ## Blender 5.x compatibility
 * The addon now loads and runs on Blender 5.x (tested on 5.3). `bl_info` now requires Blender 5.0.
 * Removed all uses of the `bgl` module, which Blender 5.0 deleted.
-** The surface flag overlay now sets GPU state through `gpu.state`. It is still disabled (see `DRAW_COLLISION_OVERLAY` in `ui_draw.py`) until it has been tested.
+** The surface flag overlay now sets GPU state through `gpu.state`.
 ** DXT1/DXT5 textures in `.tex` files are now decoded in Python with NumPy (`dxt_decompress` in `dxt.py`) instead of being uploaded to and read back from OpenGL.
 * Replaced old `bpy.ops` context-override dicts with `context.temp_override`, and `mesh.vertex_color_add` with `vertex_colors.new`.
 * Removed `use_auto_smooth` from the importers. Custom normals apply without it since Blender 4.1.

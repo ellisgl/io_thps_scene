@@ -24,7 +24,9 @@ The park editor's piece tables are read from your own copy of the game. Before i
 * **THPS2 Executable:** the path to your game executable.
 * **THPS2 Data Folder (optional):** the folder with `SKED1.PSX` to `SKED4.PSX` and their `_L`, `_W` and `_T` files. If you leave it empty, the importer looks in the folder that holds the `.prk` file.
 
-To edit a park, move, turn (about Z, in quarter turns), duplicate or delete its pieces. To add pieces or start a new park, use Add > THPS2 Park. Add > THPS2 Park > Snap Pieces and Rebuild Floor puts the pieces on the grid and shows the floor the game will build.
+Like the game, the import leaves out the wall faces that neighbouring pieces turn to each other, so the park looks as it does in the game. A piece with faces left out gets its own copy of its library mesh. Turn off **Hide Faces Between Pieces** to keep every face.
+
+To edit a park, move, turn (about Z, in quarter turns), duplicate or delete its pieces. To add pieces or start a new park, use Add > THPS2 Park. Add > THPS2 Park > Snap Pieces and Rebuild Floor puts the pieces on the grid, shows the floor the game will build, and hides the faces between the pieces again.
 
 File > Export > THPS2 Custom Park (.prk) writes the park. Export stops on anything the park editor would refuse, such as overlapping pieces or pieces outside the grid; the console lists every problem. THPSource2 keeps custom parks in its `Saves` folder.
 
@@ -78,10 +80,6 @@ Custom gaps would need THPSource2 to read a gap file from the mod and add it to 
 * Each level has a range of gap ids in the executable. Only gaps in that range count toward its gap checklist.
 * The save marks found gaps by their position among the level's gaps.
 * Custom gaps inside a level's range would mix up that level's saved gaps. Custom gaps with ids outside every range would score and show their names, but wouldn't count toward the career.
-
-## What does not work still
-
-Visualization of surface flags is still disabled. Its drawing code has been ported from the old BGL API (Blender OpenGL, removed in Blender 5.0) to the `gpu` module, but it has not been tested yet, so it stays off behind `DRAW_COLLISION_OVERLAY` in `ui_draw.py`.
 
 ## Examples 
 Denetii host a selection of custom levels built with the old addon on the Tony Hawk Archive: https://web.archive.org/web/20220918061304/http://tharchive.net/misc/custom_levels.html

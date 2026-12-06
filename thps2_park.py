@@ -761,3 +761,107 @@ def library_name(theme):
 def world_name(park):
     """The surroundings for the park's size: SKED<n>_W<version + 1>.PSX."""
     return "{}_W{}".format(library_name(park.theme), park.version + 1)
+
+
+#----------------------------------------------------------------------------------
+#- Faces hidden between pieces
+#----------------------------------------------------------------------------------
+# The game drops the wall faces two neighbouring pieces turn to each other (gen_objs_out.cpp,
+# out_remove_hidden and out_hide_pair): a wall face (its corners share one x or one z) and a
+# face of another piece in the same plane, facing the other way, take their overlap off each
+# other's area; a face with less than HIDE_AREA left, or no more than 1/32 of what it had
+# before, is not built.
+HIDE_AREA = 0x12d           # square game units
+WALL_TOLERANCE = 1.5        # game units a wall face's corners may stray from its plane
+KIND_NO_HIDING = 0x01       # a piece kind bit: its faces are never hidden
+
+
+def _wall(points):
+    """(axis, plane coordinate, 2D points) of a wall face (game units), or None. Axis 0: the
+    plane x = c, the 2D points (z, y); axis 2: z = c, (x, y)."""
+    for axis, other in ((0, 2), (2, 0)):
+        values = [p[axis] for p in points]
+        if max(values) - min(values) <= WALL_TOLERANCE:
+            return axis, sum(values) / len(values), [(p[other], p[1]) for p in points]
+    return None
+
+
+def _signed_area(poly):
+    return sum(poly[i][0] * poly[(i + 1) % len(poly)][1] - poly[(i + 1) % len(poly)][0] * poly[i][1]
+               for i in range(len(poly))) / 2
+
+
+def _clip(subject, clip):
+    """Sutherland-Hodgman: `subject` cut to the convex polygon `clip` (counter-clockwise)."""
+    out = list(subject)
+    for i in range(len(clip)):
+        a, b = clip[i], clip[(i + 1) % len(clip)]
+        inside = lambda p: (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0
+        points, out = out, []
+        for j in range(len(points)):
+            p, q = points[j], points[(j + 1) % len(points)]
+            if inside(q):
+                if not inside(p):
+                    out.append(_cross(a, b, p, q))
+                out.append(q)
+            elif inside(p):
+                out.append(_cross(a, b, p, q))
+        if not out:
+            break
+    return out
+
+
+def _cross(a, b, p, q):
+    dx1, dy1 = b[0] - a[0], b[1] - a[1]
+    dx2, dy2 = q[0] - p[0], q[1] - p[1]
+    d = dx1 * dy2 - dy1 * dx2
+    if d == 0:
+        return q
+    t = ((a[0] - p[0]) * dy1 - (a[1] - p[1]) * dx1) / -d
+    return (p[0] + t * dx2, p[1] + t * dy2)
+
+
+def overlap_area(a, b):
+    """The area two convex polygons (2D) share."""
+    a = a if _signed_area(a) >= 0 else a[::-1]
+    b = b if _signed_area(b) >= 0 else b[::-1]
+    shared = _clip(a, b)
+    return abs(_signed_area(shared)) if len(shared) >= 3 else 0.0
+
+
+def hidden_faces(pieces):
+    """The faces the game does not build. `pieces` is a list of (key, kind, faces), each face
+    (index, corners in game units, normal); returns a set of (key, index)."""
+    walls = {}
+    for key, kind, faces in pieces:
+        if kind & KIND_NO_HIDING:
+            continue
+        for index, points, normal in faces:
+            wall = _wall(points)
+            if wall is None:
+                continue
+            axis, plane, flat = wall
+            if abs(normal[axis]) < 0.5 or abs(_signed_area(flat)) == 0:
+                continue
+            facing = 1 if normal[axis] > 0 else -1
+            walls.setdefault(axis, []).append([key, index, plane, facing, flat, abs(_signed_area(flat))])
+    hidden = set()
+    for axis, faces in walls.items():
+        faces.sort(key=lambda w: w[2])
+        for i, a in enumerate(faces):
+            for b in faces[i + 1:]:
+                if b[2] - a[2] > WALL_TOLERANCE:
+                    break
+                if a[0] == b[0] or a[3] == b[3]:
+                    continue
+                if (a[0], a[1]) in hidden and (b[0], b[1]) in hidden:
+                    continue
+                shared = overlap_area(a[4], b[4])
+                if shared <= 0:
+                    continue
+                for face in (a, b):
+                    before = face[5]
+                    face[5] = before - shared
+                    if face[5] < HIDE_AREA or face[5] <= before / 32:
+                        hidden.add((face[0], face[1]))
+    return hidden
