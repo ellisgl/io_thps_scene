@@ -13,7 +13,9 @@ import struct
 TRG_MAGIC = b"_TRG"
 TRG_VERSION = 2
 
+NODE_POINT = 3
 NODE_AUTOEXEC = 4
+NODE_AUTOEXEC_2P = 0xf
 NODE_RESTART = 8
 NODE_RAIL_POINT = 10
 NODE_RAIL_START = 11
@@ -58,10 +60,11 @@ class TrgFormatError(Exception):
 
 
 class RawNode:
-    """A node kept as it was read. It only fits where it was (its fields are aligned to
-    its place in the file), so a file with raw nodes is written with them unmoved."""
-    def __init__(self, data):
+    """A node kept as it was read. Its fields are aligned to its place in the file, so it
+    is written at an offset that matches its old one modulo 4 (`offset`, when known)."""
+    def __init__(self, data, offset=None):
         self.data = bytes(data)
+        self.offset = offset
 
     @property
     def type(self):
@@ -93,7 +96,7 @@ class Trg:
         if count and offsets[0] != 12 + 4 * count:
             raise TrgFormatError("The node table is not followed by the first node")
         for i in range(count):
-            trg.nodes.append(RawNode(data[offsets[i]:offsets[i + 1]]))
+            trg.nodes.append(RawNode(data[offsets[i]:offsets[i + 1]], offsets[i]))
         return trg
 
     def to_bytes(self):
@@ -103,6 +106,10 @@ class Trg:
         for i, node in enumerate(self.nodes):
             if len(out) & 1:
                 out += b"\0"
+            align = getattr(node, "offset", None)
+            if align is not None:
+                while (len(out) - align) & 3:
+                    out += b"\0"
             struct.pack_into("<I", out, 12 + 4 * i, len(out))
             out += node.build(len(out))
         return bytes(out)
@@ -324,6 +331,18 @@ def autoexec_script(data):
     return None
 
 
+class PointNode:
+    """A bare point (type 3): no links, a position. The game only reads its position, so it
+    stands in for a node that is gone without moving the nodes after it."""
+    type = NODE_POINT
+
+    def __init__(self, position=(0, 0, 0)):
+        self.position = position
+
+    def build(self, offset):
+        return bytes(_links_and_position(NODE_POINT, [], self.position, offset))
+
+
 class TerminatorNode:
     type = NODE_TERMINATOR
 
@@ -337,6 +356,23 @@ class TerminatorNode:
 def node_links(data):
     count = struct.unpack_from("<H", data, 2)[0]
     return list(struct.unpack_from("<{}H".format(count), data, 4))
+
+
+def any_node_links(data):
+    """The links of a node of any type, where the game reads them (TRG_GetNodeLinks): after
+    the type for most, after the object type for type 1, after a word for type 5. None for
+    the types that have none (start-up scripts, extended records, the terminator)."""
+    node_type = struct.unpack_from("<H", data, 0)[0]
+    if node_type == 1:
+        at = 6
+    elif node_type == 5:
+        at = 4
+    elif node_type in (2, 3, 6, 1000, 1001) or 8 <= node_type <= 14:
+        at = 2
+    else:
+        return None
+    count = struct.unpack_from("<H", data, at)[0]
+    return list(struct.unpack_from("<{}H".format(count), data, at + 2))
 
 
 def node_position(data, offset):

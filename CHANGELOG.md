@@ -1,5 +1,13 @@
 # 5 December 2026
 
+## THPS2 stock levels: the whole trigger file kept
+* Exported over the level it was imported from, a scene now keeps the level's whole trigger file. Every node the scene does not show (objects, goals, gaps, cameras, trigger zones, the two-player start-up) stays at its index, so the links between them still hold. Start points go back to their own indices with their own links (SkateStreet's start point switches parts of the level on through them). Rails the scene has not changed keep their nodes; changed ones are written anew at the end. A deleted start point or rail leaves a bare point node (type 3) in its place.
+* Every imported model gets its name back in that case, as the level's object and trick nodes find their models by name.
+* Imported objects keep their exact positions (1/4096) and their object flags and unknown words. Blender's float locations drifted by a few 1/4096 units far from the origin, which changed the skater's runs in SkateStreet and Downhill Jam. An object moved by more than 1/64 unit uses its new place.
+* Restarts keep their own restart menus (horse restarts list the horse ones) while every name in them is still exported.
+* Checked in THPSource2: all 13 levels, imported and exported unchanged, match the originals frame for frame. An edited Warehouse (a moved start point, a deleted rail, a changed rail, a moved object, a new kill zone) loads and plays.
+* `thps2_trg.py`: raw nodes are written at their old alignment; `PointNode`; `any_node_links` reads any node's links where the game does.
+
 ## THPS2 trigger zones
 * New: kill zones for THPS2 levels. Set a mesh's Zone to Kill Zone under Object Properties > THPS2 Trigger Zone, and pick the Restart it sends the skater to (none: the Player 1 start). The export makes its faces trigger faces, not solid and not drawn, and adds a back face to each, because the game only finds a trigger face from its front.
 * Imported levels keep their trigger zones. The PSX import stores each model's name checksum on its object (`thps2_model`), and the `_T.TRG` import stores each zone's script and links on the object (`thps2_trigger`). The export gives those models their checksums back and writes the zones' command points, linked to the re-exported start points. This covers the game's kill zones and gaps; gaps only work over the level they came from, because their definitions are in the game.

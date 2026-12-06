@@ -115,6 +115,7 @@ def level_slots(exe_path):
 
 
 MODEL_PROP = "thps2_model"      # object: an imported model's name checksum ("0x...")
+OBJECT_PROP = "thps2_object"    # object: an imported object's position (1/4096), flags, unknown_x, unknown_y
 
 
 def name_checksum(name):
@@ -144,11 +145,15 @@ class LevelBuilder:
     def __init__(self):
         self.faces = []
         self.groups = {}            # group -> (origin, model name checksum or None)
+        self.object_fields = {}     # group -> PsxObject fields an imported object keeps
 
-    def set_group(self, group, origin=None, name=None):
+    def set_group(self, group, origin=None, name=None, fields=None):
         """A group (a Blender object) placed at `origin` (game units): it becomes one model
-        there if it fits (MAX_OBJECT_VERTICES, 16-bit coordinates), named `name`."""
+        there if it fits (MAX_OBJECT_VERTICES, 16-bit coordinates), named `name`. `fields`
+        (flags, unknown_x, unknown_y) go on its object when it stays whole."""
         self.groups[group] = (origin, name)
+        if fields:
+            self.object_fields[group] = fields
 
     def add(self, face):
         if len(face.points) not in (3, 4):
@@ -168,8 +173,12 @@ class LevelBuilder:
         psx = px.Psx()
         owners = {}                 # name -> the group that has it (its chunks share it)
         for chunk, origin, name, group in self._chunks():
+            whole = origin is not None
             model, origin = self._model(chunk, texture_index, palette, origin)
-            psx.objects.append(px.PsxObject(len(psx.models), tuple(int(round(v * 4096)) for v in origin)))
+            obj = px.PsxObject(len(psx.models), tuple(int(round(v * 4096)) for v in origin))
+            if whole and group in self.object_fields:
+                obj.flags, obj.unknown_x, obj.unknown_y = self.object_fields[group]
+            psx.objects.append(obj)
             psx.models.append(model)
             if name is None or owners.get(name, group) != group:   # (objects can share an imported model)
                 name = name_checksum("model_{}".format(len(psx.model_names)))

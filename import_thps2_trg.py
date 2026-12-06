@@ -6,13 +6,16 @@
 # zones (command points) on the objects whose models hold the zones' faces. Other nodes
 # (goals, objects, sounds, cameras) are not imported. The file format is in thps2_trg.py.
 
+import base64
 import bpy
 import json
+import os
 import math
 import struct
 from . import thps2_trg as tg
 from . import_thps2_park import game_to_blender
-from . export_thps2_level import RAIL_TRIGGER_PROP, RESTART_SCRIPT_PROP, AUTOEXEC_PROP, NODE_INDEX_PROP, MODEL_PROP, TRIGGER_PROP
+from . export_thps2_level import RAIL_TRIGGER_PROP, RESTART_SCRIPT_PROP, AUTOEXEC_PROP, NODE_INDEX_PROP, MODEL_PROP, TRIGGER_PROP, \
+    TRG_SOURCE_PROP, TRG_NAME_PROP, RAIL_NODES_PROP
 
 EMPTY_SIZE = 40
 
@@ -73,6 +76,10 @@ def import_trg(context, path, name):
         autoexec = None
     if autoexec is not None:
         context.scene[AUTOEXEC_PROP] = json.dumps(tg.script_to_json(autoexec))
+    # The whole file: exported over the same level, its other nodes (objects, goals, gaps,
+    # cameras, ...) are written back where they were
+    context.scene[TRG_SOURCE_PROP] = base64.b64encode(data).decode("ascii")
+    context.scene[TRG_NAME_PROP] = os.path.splitext(os.path.basename(path))[0].upper()
 
     import_triggers(context, trg, offsets)
 
@@ -115,10 +122,11 @@ def import_trg(context, path, name):
     for chain, closed in tg.rail_chains(data):
         if len(chain) < 2:
             continue
-        points, trigger = [], None
+        points, game_points, trigger = [], [], None
         for i in chain:
             position, _angles, word = tg.rail_info(trg.nodes[i].data, offsets[i])
             points.append(game_to_blender(position))
+            game_points.append(list(position))
             if trigger is None:
                 trigger = word
         if trigger not in curves:
@@ -131,10 +139,14 @@ def import_trg(context, path, name):
             if trigger:
                 ob[RAIL_TRIGGER_PROP] = trigger
             curves[trigger] = ob
+            ob[RAIL_NODES_PROP] = "[]"
         spline = curves[trigger].data.splines.new('POLY')
         spline.points.add(len(points) - 1)
         for point, co in zip(spline.points, points):
             point.co = (co[0], co[1], co[2], 1)
         spline.use_cyclic_u = closed
+        stored = json.loads(curves[trigger][RAIL_NODES_PROP])
+        stored.append({"nodes": chain, "points": game_points, "closed": closed, "trigger": trigger})
+        curves[trigger][RAIL_NODES_PROP] = json.dumps(stored)
         rails += 1
     return starts, rails

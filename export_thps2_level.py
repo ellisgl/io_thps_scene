@@ -8,12 +8,14 @@
 # points, and rail curves and autorail edges its rails. The formats are written by
 # thps2_level.py, thps2_psx.py and thps2_trg.py.
 
+import base64
 import bpy
 import bmesh
 import json
 import math
 import os
 import re
+import struct
 import numpy as np
 from bpy.props import *
 from . constants import ADDON_NAME, FACE_FLAGS
@@ -32,6 +34,9 @@ MAX_RESTART_NAMES = 19      # the game keeps up to 19 names for its restart menu
 AUTOEXEC_PROP = "thps2_autoexec"            # scene: an imported level's autoexec script (JSON)
 NODE_INDEX_PROP = "thps2_node_index"
 MODEL_PROP = lv.MODEL_PROP
+TRG_SOURCE_PROP = "thps2_trg_source"        # scene: the imported trigger file (base64) ...
+TRG_NAME_PROP = "thps2_trg_name"            # scene: ... and its name ("SKPH_T")
+RAIL_NODES_PROP = "thps2_rail_nodes"        # rail curve: per spline, the imported nodes and their points (JSON)
 TRIGGER_PROP = "thps2_trigger"              # object: an imported trigger zone's script and links (JSON)        # restart empty: its node's place in the imported file
 
 
@@ -194,10 +199,39 @@ def _color_layer(bm, mesh):
     return None
 
 
-def mesh_faces(context, ob, builder, textures, counts, warnings):
-    # The object becomes one model at its own location where it fits. Only a trigger zone's
-    # model gets a name of its own back: its command point finds it by it.
-    builder.set_group(ob.name, origin=blender_to_game(ob.matrix_world.translation), name=zone_key(ob))
+# How far (1/4096 units) an imported object may be from its stored place and still count as
+# unmoved: the float location drifts by a few
+UNMOVED = 64
+
+
+def imported_origin(ob):
+    """(origin in game units, PsxObject fields or None) for `ob`: an imported object that
+    has not been moved goes back exactly where it was, with its own fields."""
+    origin = blender_to_game(ob.matrix_world.translation)
+    stored = ob.get(lv.OBJECT_PROP)
+    try:
+        stored = [int(v) for v in stored] if stored is not None else None
+    except (TypeError, ValueError):
+        stored = None
+    if not stored or len(stored) != 6:
+        return origin, None
+    if any(abs(origin[k] * 4096 - stored[k]) > UNMOVED for k in range(3)):
+        return origin, tuple(stored[3:])
+    return tuple(v / 4096 for v in stored[:3]), tuple(stored[3:])
+
+
+def mesh_faces(context, ob, builder, textures, counts, warnings, keep_name=False):
+    # The object becomes one model at its own location where it fits. A trigger zone's model
+    # gets its name back (its command point finds it by it); with the imported level's other
+    # nodes kept (`keep_name`), every imported model does, as they find theirs by them too.
+    name = zone_key(ob)
+    if name is None and keep_name and ob.get(MODEL_PROP):
+        try:
+            name = int(ob[MODEL_PROP], 16) & 0xffffffff
+        except (TypeError, ValueError):
+            name = None
+    origin, fields = imported_origin(ob)
+    builder.set_group(ob.name, origin=origin, name=name, fields=fields)
     depsgraph = context.evaluated_depsgraph_get()
     evaluated = ob.evaluated_get(depsgraph)
     mesh = evaluated.to_mesh()
@@ -280,7 +314,7 @@ def zone_key(ob):
         return None
 
 
-def trigger_nodes(objects, restart_index, restart_by_object, p1_index, warnings):
+def trigger_nodes(objects, restart_index, restart_by_object, p1_index, warnings, imported=True):
     """Command points (type 6) of the trigger zones among `objects`. A kill zone sends the
     skater to its restart (the Player 1 start if it has none), as the game's own do. An
     imported zone's links are turned from the imported file's node indices to
@@ -301,6 +335,8 @@ def trigger_nodes(objects, restart_index, restart_by_object, p1_index, warnings)
             seen.add(key)
             nodes.append(tg.TriggerNode(key, [(tg.OP_KILL_SKATER, None), (tg.OP_SEND_PULSE, None)], [link]))
             continue
+        if not imported:
+            continue            # (the imported file's own command points are kept as they were)
         try:
             stored = json.loads(ob[TRIGGER_PROP])
             commands = tg.script_from_json(stored["script"])
@@ -331,9 +367,11 @@ def restart_yaw(ob):
     return int(round(-angle * 4096 / (2 * math.pi))) % 4096
 
 
-def restart_commands(ob, level, menu):
-    """The script of a restart: an imported restart's own (its level name and restart menu
-    replaced), or the one RestartNode writes."""
+def restart_commands(ob, level, menu, exported=()):
+    """The script of a restart: an imported restart's own (its level name replaced, and its
+    restart menu too unless all of its names are in `exported`), or the one RestartNode
+    writes."""
+    exported = set(exported)
     stored = ob.get(RESTART_SCRIPT_PROP)
     if not stored:
         return None
@@ -346,7 +384,9 @@ def restart_commands(ob, level, menu):
         if opcode == tg.OP_LOAD_LEVEL:
             operand = level
         elif opcode == tg.OP_RESTART_NAMES:
-            operand = list(menu)
+            # its own menu (horse restarts list the horse ones) while every name is still there
+            if not (operand and all(n in exported for n in operand)):
+                operand = list(menu)
         out.append((opcode, operand))
     return out
 
@@ -401,7 +441,7 @@ def restart_nodes(restarts, level, warnings):
     for ob, name in named:
         position = blender_to_game(ob.matrix_world.translation)
         node = tg.RestartNode(name, position, (0, restart_yaw(ob), 0), level=level, names=menu,
-                              commands=restart_commands(ob, level, menu))
+                              commands=restart_commands(ob, level, menu, (n for _ob, n in named)))
         node.source = ob
         nodes.append(node)
     return nodes, p1, p2
@@ -458,13 +498,14 @@ def build_level(context, objects, base, slot, keep_objects=False):
     counts = {"faces": 0, "clamped": 0}
     builder = lv.LevelBuilder()
     textures = TextureCache()
-    rails = []
+    source = carried_source(context.scene, slot)
+    mesh_rails, rail_curves = [], []
     for ob in objects:
         if ob.type == 'MESH':
-            mesh_faces(context, ob, builder, textures, counts, warnings)
-            rails += mesh_autorails(ob)
+            mesh_faces(context, ob, builder, textures, counts, warnings, keep_name=source is not None)
+            mesh_rails += mesh_autorails(ob)
         elif ob.type == 'CURVE' and getattr(ob, "thug_path_type", "") == "Rail":
-            rails += curve_rails(ob)
+            rail_curves.append(ob)
     if not builder.faces:
         raise ValueError("Nothing to export: no visible mesh faces")
     if counts["clamped"]:
@@ -477,24 +518,133 @@ def build_level(context, objects, base, slot, keep_objects=False):
     library = textures.library.build()
 
     nodes, p1, p2 = restart_nodes(restarts, base, warnings)
-    trg = tg.Trg()
-    trg.nodes = [autoexec_node(context.scene, slot, base, p1, p2, keep_objects)] + nodes
-    restart_index, restart_by_object = {}, {}
-    p1_index = None
-    for k, node in enumerate(nodes):
-        imported = node.source.get(NODE_INDEX_PROP)
-        if imported is not None:
-            restart_index.setdefault(imported, 1 + k)
-        restart_by_object[node.source.name] = 1 + k
-        if node.name == p1 and p1_index is None:
-            p1_index = 1 + k
-    trg.nodes += rail_nodes(rails, len(trg.nodes), tg.rail_nodes_extended(slot.index))
-    zones = trigger_nodes(objects, restart_index, restart_by_object, p1_index or 1, warnings)
-    trg.nodes += zones
-    trg.nodes.append(tg.TerminatorNode())
+    autoexec = autoexec_node(context.scene, slot, base, p1, p2, keep_objects)
+    extended = tg.rail_nodes_extended(slot.index)
+    if source is not None:
+        def autoexec_2p(commands):
+            return swapped_autoexec(commands, base, p1, p2, keep_objects, add_starts=False)
+        trg, rails, zones = carried_trg(source, autoexec, autoexec_2p, nodes, p1, objects, mesh_rails, rail_curves,
+                                        extended, warnings)
+    else:
+        rails = mesh_rails + [rail for ob in rail_curves for rail in curve_rails(ob)]
+        trg = tg.Trg()
+        trg.nodes = [autoexec] + nodes
+        restart_index, restart_by_object, p1_index = _restart_indices(trg.nodes, p1)
+        trg.nodes += rail_nodes(rails, len(trg.nodes), extended)
+        zones = trigger_nodes(objects, restart_index, restart_by_object, p1_index, warnings)
+        trg.nodes += zones
+        trg.nodes.append(tg.TerminatorNode())
     summary = "{} faces in {} models, {} textures, {} start points, {} rails, {} trigger zones".format(
         counts["faces"], len(level.models), len(library.textures), len(nodes), len(rails), len(zones))
+    if source is not None:
+        summary += " (the level's other nodes kept)"
     return level, library, trg, warnings, summary
+
+
+def _restart_indices(trg_nodes, p1):
+    """({imported node index: new index}, {empty name: new index}, the Player 1 start's
+    index) of the restart nodes among `trg_nodes`."""
+    restart_index, restart_by_object, p1_index = {}, {}, None
+    for k, node in enumerate(trg_nodes):
+        ob = getattr(node, "source", None)
+        if ob is None:
+            continue
+        imported = ob.get(NODE_INDEX_PROP)
+        if imported is not None:
+            restart_index.setdefault(imported, k)
+        restart_by_object[ob.name] = k
+        if node.name == p1 and p1_index is None:
+            p1_index = k
+    return restart_index, restart_by_object, p1_index if p1_index is not None else 1
+
+
+def carried_source(scene, slot):
+    """The imported trigger file's bytes, if the scene was imported from the level `slot`
+    replaces (its other nodes are only valid over that level), else None."""
+    name, data = scene.get(TRG_NAME_PROP), scene.get(TRG_SOURCE_PROP)
+    if not name or not data or name.upper() != slot.trg.upper():
+        return None
+    try:
+        return base64.b64decode(data)
+    except (ValueError, TypeError):
+        return None
+
+
+def _same_rail(stored, current):
+    chain, closed, trigger = current
+    return (closed == stored.get("closed") and trigger == stored.get("trigger", trigger)
+            and [[int(round(v)) for v in p] for p in chain] == stored.get("points"))
+
+
+def carried_trg(data, autoexec, autoexec_2p, restarts, p1, objects, mesh_rails, rail_curves, extended, warnings):
+    """The imported trigger file with this scene's start points, rails and new trigger zones
+    in it. Every other node stays at its index, so their links still hold: objects, goals,
+    gaps, cameras, the imported trigger zones. The start-up scripts are `autoexec` and,
+    for two players, the stock one through `autoexec_2p`. An imported start point goes back to its own
+    index with its own links; a rail the scene has not changed keeps its nodes; a start
+    point or rail that is gone leaves a bare point (PointNode) in its place. New start
+    points, rails and zones go at the end. Returns (Trg, rails written anew, zones)."""
+    stock = tg.Trg.from_bytes(data)
+    offsets = struct.unpack_from("<{}I".format(len(stock.nodes)), data, 12)
+    nodes = list(stock.nodes)
+    if nodes and nodes[-1].type == tg.NODE_TERMINATOR:
+        nodes.pop()
+    for i, node in enumerate(stock.nodes):
+        if node.type == tg.NODE_AUTOEXEC:
+            nodes[i] = autoexec
+        elif node.type == tg.NODE_AUTOEXEC_2P:
+            # the two-player start-up: the same swaps (`autoexec_2p`) on its own script
+            try:
+                nodes[i] = tg.ScriptNode(tg.NODE_AUTOEXEC_2P, autoexec_2p(tg.script_commands(node.data, offsets[i], 2)))
+            except (tg.TrgFormatError, ValueError, IndexError, struct.error):
+                warnings.append("The level's two-player start-up script could not be read; it is kept as it was")
+
+    # Start points
+    linked = {l for n in stock.nodes if n.type != tg.NODE_RESTART for l in (tg.any_node_links(n.data) or ())}
+    placed, appended = set(), []
+    for node in restarts:
+        index = node.source.get(NODE_INDEX_PROP)
+        if index is not None and 0 <= index < len(nodes) and stock.nodes[index].type == tg.NODE_RESTART \
+                and index not in placed:
+            node.links = tg.node_links(stock.nodes[index].data)
+            nodes[index] = node
+            placed.add(index)
+        else:
+            appended.append(node)
+    for i, node in enumerate(stock.nodes):
+        if node.type == tg.NODE_RESTART and i not in placed and i not in linked:
+            nodes[i] = tg.PointNode(tg.restart_info(node.data, offsets[i])[0])
+    kept_restarts = [i for i, n in enumerate(stock.nodes) if n.type == tg.NODE_RESTART and i not in placed and i in linked]
+    if kept_restarts:
+        warnings.append("{} start points the level's scripts use were kept, though they are not in the scene".format(len(kept_restarts)))
+
+    # Rails: unchanged splines keep their nodes
+    kept, rails = set(), list(mesh_rails)
+    for ob in rail_curves:
+        current = curve_rails(ob)
+        try:
+            stored = json.loads(ob.get(RAIL_NODES_PROP, "[]"))
+        except ValueError:
+            stored = []
+        for k, rail in enumerate(current):
+            if k < len(stored) and _same_rail(stored[k], rail):
+                kept.update(stored[k]["nodes"])
+            else:
+                rails.append(rail)
+    imported = {i for chain, _closed in tg.rail_chains(data) if len(chain) >= 2 for i in chain}
+    for i in imported - kept:
+        nodes[i] = tg.PointNode(tg.rail_info(stock.nodes[i].data, offsets[i])[0])
+
+    # New things at the end
+    nodes += appended
+    restart_index, restart_by_object, p1_index = _restart_indices(nodes, p1)
+    nodes += rail_nodes(rails, len(nodes), extended)
+    zones = trigger_nodes(objects, restart_index, restart_by_object, p1_index, warnings, imported=False)
+    nodes += zones
+    nodes.append(tg.TerminatorNode())
+    trg = tg.Trg()
+    trg.nodes = nodes
+    return trg, rails, zones
 
 
 def _is_file(name, suffix):
@@ -517,6 +667,12 @@ def autoexec_node(scene, slot, base, p1, p2, keep_objects):
     if commands is None:
         libraries = [slot.base + "_L", base + "_L"] if keep_objects else [base + "_L"]
         return tg.AutoexecNode(p1, p2, libraries, slot.base + "_O" if keep_objects else None)
+    return tg.ScriptNode(tg.NODE_AUTOEXEC, swapped_autoexec(commands, base, p1, p2, keep_objects))
+
+
+def swapped_autoexec(commands, base, p1, p2, keep_objects, add_starts=True):
+    """An imported autoexec script with this level's start points and texture library (and
+    the start point commands if it has none, unless not `add_starts`)."""
     out, library_added = [], False
     for opcode, operand in commands:
         if opcode == tg.OP_START_RESTART:
@@ -533,13 +689,13 @@ def autoexec_node(scene, slot, base, p1, p2, keep_objects):
         elif opcode in (tg.OP_LOAD_RESOURCE, tg.OP_OBJECTS_NAME) and _is_file(operand, "_o") and not keep_objects:
             continue
         out.append((opcode, operand))
-    if not any(op == tg.OP_START_RESTART for op, _ in out):
+    if add_starts and not any(op == tg.OP_START_RESTART for op, _ in out):
         out.insert(0, (tg.OP_START_RESTART, p1))
-    if not any(op == tg.OP_TWO_PLAYER_RESTART for op, _ in out):
+    if add_starts and not any(op == tg.OP_TWO_PLAYER_RESTART for op, _ in out):
         out.insert(1, (tg.OP_TWO_PLAYER_RESTART, p2))
     if not library_added:
         out.append((tg.OP_LOAD_RESOURCE, base + "_L"))
-    return tg.ScriptNode(tg.NODE_AUTOEXEC, out)
+    return out
 
 
 def write_mod(folder, mod_name, slot, base, level, library, trg):

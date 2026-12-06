@@ -55,8 +55,9 @@ By default the replaced level's objects file (`_O.PSX`) is not loaded, because i
 
 File > Import > THPS 1st-gen Scene (.psx) with **Start points and rails** turned on also reads the level's `_T.TRG`. It adds the level's start points as Restart empties and its rails as Rail curves. Export the scene over the same level, with **Keep the Level's Objects** on, to play it with your changes.
 
-The import keeps what the export needs to rebuild the level as it was: each face's surface flags and game normal, each start point's script and its place in the trigger file, the level's start-up script (fog, its start points, what it loads), and the script of each trigger zone (kill zones, gaps) on the object that holds the zone. In scripted runs on all 13 levels, 9 behave exactly as the originals and Warehouse stays within one unit of it. SkateStreet's start point switches on parts of the level through nodes the export does not write. Downhill Jam's skater stands about one unit away from where it stands in the original. In Philadelphia, the original's skater falls through a floor that stays solid in the export; the cause is not known yet.
+The import keeps what the export needs to rebuild the level as it was: each object's exact position, each face's surface flags and game normal, each model's name, the start points' scripts, and the whole trigger file. Exported over the same level, the trigger file is written back with every node the scene does not show (objects, goals, gaps, cameras, trigger zones) left where it was, so their links still hold. Only the start points, the rails you changed and anything new are rebuilt. A deleted start point or rail leaves a bare point node in its place. A start point the level's own scripts use is kept, with a warning. In scripted runs, all 13 levels, imported and exported unchanged, behave exactly as the originals.
 
+Exported over a different level, an imported scene is written like a new one: only its start points, rails and kill zones, because the other nodes belong to the level they came from.
 
 ## What does not work still
 
