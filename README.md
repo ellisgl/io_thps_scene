@@ -15,6 +15,15 @@ Do note however that depending on how many textures your level uses, the cache c
 
 On Linux, `dxtcompressor` needs an X11 display (it uses GLX). If you run the Flatpak build of Blender under Wayland, the sandbox has no X11 access by default and texture export will fail. Either grant it with `flatpak override --user --socket=x11 org.blender.Blender`, or use the official Linux build from blender.org. The official build is also needed if you compile scripts on export, since that runs `roq.exe` through `wine` on the host.
 
+## THPS2 custom parks
+
+File > Import > THPS2 Custom Park (.prk) builds a park made in THPS2's park editor. It places the pieces, generates the floor and adds the surroundings.
+
+The park editor's piece tables are read from your own copy of the game. Before importing, open the add-on preferences and set these under "THPS2 parks":
+
+* **THPS2 Executable:** the path to your game executable.
+* **THPS2 Data Folder (optional):** the folder with `SKED1.PSX` to `SKED4.PSX` and their `_L`, `_W` and `_T` files. If you leave it empty, the importer looks in the folder that holds the `.prk` file.
+
 ## What does not work still
 
 Visualization of surface flags is still disabled. Its drawing code has been ported from the old BGL API (Blender OpenGL, removed in Blender 5.0) to the `gpu` module, but it has not been tested yet, so it stays off behind `DRAW_COLLISION_OVERLAY` in `ui_draw.py`.

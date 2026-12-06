@@ -31,7 +31,48 @@ def ps1_to_32bpp(c):
         return [ r/32.0, g/32.0, b/32.0, 1.0 ]
 
 #----------------------------------------------------------------------------------
-def import_psx_th2(filename, directory, context, operator, texlib_data, debug_names):
+def find_file_ci(directory, name):
+    """The name of the file in `directory` that matches `name` ignoring case (None if there is none).
+    The game's files are upper case, and Linux file names are case sensitive."""
+    if os.path.exists(os.path.join(directory, name)):
+        return name
+    wanted = name.lower()
+    try:
+        for entry in os.listdir(directory):
+            if entry.lower() == wanted:
+                return entry
+    except OSError:
+        pass
+    return None
+
+#----------------------------------------------------------------------------------
+def empty_texlib():
+    return { "num_tex": 0, "tex_names": [], "texinfo": [] }
+
+#----------------------------------------------------------------------------------
+def load_texlib_for(filename, directory, context, operator, load_tex=True):
+    """Load the textures a PSX scene uses: from its texture library ([scene]_l.psx, or _l2
+    for 2-player variants) when there is one, otherwise from the PSX file itself."""
+    if not load_tex:
+        return empty_texlib()
+    stem = filename[:-4]
+    if stem.lower().endswith(('_2', '_o', '_g')):
+        stem = stem[:-2]
+        suffixes = ['_l2', '_l'] if filename[:-4].lower().endswith('_2') else ['_l', '_l2']
+    else:
+        suffixes = ['_l', '_l2']
+    for suffix in suffixes:
+        tex_filename = find_file_ci(directory, stem + suffix + '.psx')
+        if tex_filename:
+            print("Using texlib: {}".format(os.path.join(directory, tex_filename)))
+            return import_texlib_th2(tex_filename, directory, context, operator)
+    # If there is no texture library file, then just use the psx file we are importing to find textures
+    # This is the case for models/skins and some beta levels
+    print("Loading textures from main PSX file")
+    return import_texlib_th2(filename, directory, context, operator)
+
+#----------------------------------------------------------------------------------
+def import_psx_th2(filename, directory, context, operator, texlib_data, debug_names, create_objects=True):
     p = Printer()
     p.on = True
     input_file = os.path.join(directory, filename)
@@ -142,7 +183,10 @@ def import_psx_th2(filename, directory, context, operator, texlib_data, debug_na
         # Go back to the start of mesh data, so we can generate the meshes now that we have texture info
         r.seek(mesh_start)
         mesh_list = read_meshes_thps2(r, p, obj_count, directory, operator, PSX_DATA, debug_names)
-    
+
+        if not create_objects:
+            return mesh_list, object_list
+
         for obj in object_list:
             this_mesh = mesh_list[obj["model_idx"]]
             if this_mesh.name.lower().startswith('0x'):
@@ -155,7 +199,9 @@ def import_psx_th2(filename, directory, context, operator, texlib_data, debug_na
             to_group(blender_object, "SceneMesh")
             #context.scene.objects.link(blender_object)
             blender_object.location = obj["position"]
-    
+
+    return mesh_list, object_list
+
 
 def find_texture(psx_tex_names, texlib_data, tex_index):
     # Map texture index to relevant hash
@@ -182,6 +228,33 @@ def find_texture(psx_tex_names, texlib_data, tex_index):
     #print ("NOT FOUND")
     return None
     
+#----------------------------------------------------------------------------------
+INVISIBLE_MATERIAL = "THPS2_Invisible"
+
+def get_invisible_material():
+    """Faces the game never draws (collision only) get this see-through material."""
+    mat = bpy.data.materials.get(INVISIBLE_MATERIAL)
+    if mat:
+        return mat
+    mat = bpy.data.materials.new(INVISIBLE_MATERIAL)
+    mat.diffuse_color = (1.0, 0.0, 1.0, 0.04)
+    mat.blend_method = 'BLEND'
+    nodes = mat.node_tree.nodes
+    nodes.clear()
+    out = nodes.new('ShaderNodeOutputMaterial')
+    mix = nodes.new('ShaderNodeMixShader')
+    mix.inputs[0].default_value = 0.04
+    mix.location = (-200, 0)
+    trans = nodes.new('ShaderNodeBsdfTransparent')
+    trans.location = (-400, 100)
+    emit = nodes.new('ShaderNodeEmission')
+    emit.inputs[0].default_value = (1.0, 0.0, 1.0, 1.0)
+    emit.location = (-400, -100)
+    mat.node_tree.links.new(mix.inputs[1], trans.outputs[0])
+    mat.node_tree.links.new(mix.inputs[2], emit.outputs[0])
+    mat.node_tree.links.new(out.inputs[0], mix.outputs[0])
+    return mat
+
 #----------------------------------------------------------------------------------
 def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_data, debug_names):
     import os
@@ -215,6 +288,7 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
         m_matindices = []
         m_normals = []
         m_flags = []
+        m_faceflags = []
         m_vcs = []
         
         nextptr = (mdl_ptr_list[mdl_i+1] if mdl_i+1 < mdl_count else ptr)
@@ -291,9 +365,11 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
             plane_index = struct.unpack("<H", r.read(2))
             col_flags = struct.unpack("<H", r.read(2))[0]
             m_flags.append(col_flags)
+            m_faceflags.append(face_flags)
             #p("col flags: {}", hex(col_flags))
             if is_quad:
                 m_flags.append(col_flags)
+                m_faceflags.append(face_flags)
             cur_length += 8
             
             # Add vertex colors 
@@ -424,9 +500,15 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
             bm.verts.ensure_lookup_table()
             bm.verts.index_update() 
         
+        invisible_index = -1
+        if any(f & FACEFLAGS_INVISIBLE for f in m_faceflags):
+            blender_mesh.materials.append(get_invisible_material())
+            invisible_index = len(blender_mesh.materials) - 1
         for i in range(0, len(m_faces)):
             bmface = bm.faces.new([bm.verts[i*3], bm.verts[i*3+1], bm.verts[i*3+2]] )
-            if m_matindices[i] != -1:
+            if m_faceflags[i] & FACEFLAGS_INVISIBLE:
+                bmface.material_index = invisible_index
+            elif m_matindices[i] != -1:
                 bmface.material_index = m_matindices[i]
             #if i < len(m_normals):
             #    bmface.normal = m_normals[i]
@@ -435,9 +517,11 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
         uv_layer = bm.loops.layers.uv.new()
         color_layer = bm.loops.layers.color.new("color")
         cfl = bm.faces.layers.int.new("collision_flags")
+        ffl = bm.faces.layers.int.new("thps2_face_flags")
         face_count = -1
         for face in bm.faces:
             face_count += 1
+            face[ffl] = m_faceflags[face_count]
             if m_flags[face_count] & COLLISIONFLAGS_WALLRIDEABLE: # Wallridable
                 face[cfl] |= FACE_FLAGS["mFD_WALL_RIDABLE"]
             elif m_flags[face_count] & COLLISIONFLAGS_VERT: # Vert
@@ -471,6 +555,7 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
 def import_texlib_th2(filename, directory, context, operator):
     p = Printer()
     p.on = True
+    materials_before = set(bpy.data.materials)
     input_file = os.path.join(directory, filename)
     
     tex_hashes = {}
@@ -652,7 +737,13 @@ def import_texlib_th2(filename, directory, context, operator):
                         break
                         
     print("Complete!")
-    
+
+    # Build the shader nodes, so the textures show in the viewport and in renders
+    from . material import update_node_tree
+    for mat in bpy.data.materials:
+        if mat not in materials_before and mat.name.startswith("THPSMat_"):
+            update_node_tree(None, context, mat)
+
     if False:
         # If we don't want to load textures from the PSX file, attempt to look for flat files in the same folder
         for tex_index, tex_hash in tex_hashes.items():
@@ -723,58 +814,7 @@ class THPS2PsxToScene(bpy.types.Operator):
 
         debug_names = import_dbg_th2('DebugNames.dbg', directory)
 
-        if self.load_tex:
-            # Look for the texture lib file for levels, which is usually [scene]_l.psx
-            # Also account for _2 scenes (usually 2-player variants of a level)
-            if filename[:-4].endswith('_2'):
-                tex_filename = filename[:-6] + '_l2.psx'
-                tex_filename_alt = filename[:-6] + '_l.psx'
-                tex_filename_alt2 = filename[:-6] + '_L2.psx'
-                tex_filename_alt3 = filename[:-6] + '_L.psx'
-            elif filename[:-4].endswith('_o') or filename[:-4].endswith('_O'):
-                tex_filename = filename[:-6] + '_l.psx'
-                tex_filename_alt = filename[:-6] + '_l2.psx'
-                tex_filename_alt2 = filename[:-6] + '_L.psx'
-                tex_filename_alt3 = filename[:-6] + '_L2.psx'
-            elif filename[:-4].endswith('_g') or filename[:-4].endswith('_G'):
-                tex_filename = filename[:-6] + '_l.psx'
-                tex_filename_alt = filename[:-6] + '_l2.psx'
-                tex_filename_alt2 = filename[:-6] + '_L.psx'
-                tex_filename_alt3 = filename[:-6] + '_L2.psx'
-            else:
-                tex_filename = filename[:-4] + '_l.psx'
-                tex_filename_alt = filename[:-4] + '_l2.psx'
-                tex_filename_alt2 = filename[:-4] + '_L.psx'
-                tex_filename_alt3 = filename[:-4] + '_L2.psx'
-            tex_path = os.path.join(directory, tex_filename)
-            tex_path_alt = os.path.join(directory, tex_filename_alt)
-            tex_path_alt2 = os.path.join(directory, tex_filename_alt2)
-            tex_path_alt3 = os.path.join(directory, tex_filename_alt3)
-            
-            if os.path.exists(tex_path):
-                print("Using texlib: {}".format(tex_path))
-                texlib_data = import_texlib_th2(tex_filename, directory, context, self)
-            elif os.path.exists(tex_path_alt):
-                print("Using texlib: {}".format(tex_path_alt))
-                texlib_data = import_texlib_th2(tex_filename_alt, directory, context, self)
-            elif os.path.exists(tex_path_alt2):
-                print("Using texlib: {}".format(tex_path_alt2))
-                texlib_data = import_texlib_th2(tex_filename_alt2, directory, context, self)
-            elif os.path.exists(tex_path_alt3):
-                print("Using texlib: {}".format(tex_path_alt3))
-                texlib_data = import_texlib_th2(tex_filename_alt3, directory, context, self)
-            else:
-                # If there is no texture library file, then just use the psx file we are importing to find textures
-                # This is the case for models/skins and some beta levels
-                print("Loading textures from main PSX file")
-                texlib_data = import_texlib_th2(filename, directory, context, self)
-        else:
-            # Not loading textures
-            texlib_data = {}
-            texlib_data["num_tex"] = 0
-            texlib_data["tex_names"] = []
-            texlib_data["texinfo"] = []
-            
+        texlib_data = load_texlib_for(filename, directory, context, self, self.load_tex)
         import_psx_th2(filename, directory, context, self, texlib_data, debug_names)
 
         return {'FINISHED'}

@@ -1,5 +1,18 @@
 # 5 December 2026
 
+## THPS2 custom park (.prk) import
+* New importer: File > Import > THPS2 Custom Park (.prk). It builds a park from the park editor's pieces in the theme's model library (`SKED<n>.PSX`). Each piece is placed on its cell with its layer and rotation.
+** The floor and risers the game generates under the pieces are built too. So are the surroundings for the park's size (`SKED<n>_W<size>.PSX`). Both can be turned off.
+** The piece tables (piece ids per theme, names, kinds) are read from your own `THawk2.exe`. Set its path, and optionally the game's data folder, in the add-on preferences under "THPS2 parks". No game data ships with the add-on.
+** Library pieces are loaded once per .blend file into an excluded "THPS2 Library SKED<n>" collection. Placed pieces link their meshes.
+** The park's header, gaps and trailing table are stored on the scene (`thps2_park`), ready for export. Each piece object stores its piece id, cell, layer and rotation.
+** The park reader and writer (`thps2_park.py`) round-trips all 50 stock parks byte for byte. All 50 import without overlapping or out-of-grid pieces.
+** Not imported yet: rails (`_T.TRG`), gaps and start points as objects. The game also hides faces between neighbouring pieces, and the importer does not.
+* THPS2 `.psx` import:
+** Texture libraries (`_l.psx`, `_l2.psx`) are found regardless of filename case.
+** Imported materials now get their node trees, so textures show in the viewport.
+** Invisible (collision-only) faces use a nearly transparent `THPS2_Invisible` material. Every face's raw flags are kept in the `thps2_face_flags` attribute.
+
 ## Blender 5.x compatibility
 * The addon now loads and runs on Blender 5.x (tested on 5.3). `bl_info` now requires Blender 5.0.
 * Removed all uses of the `bgl` module, which Blender 5.0 deleted.

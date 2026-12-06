@@ -59,6 +59,17 @@ def get_game_asset_paths(context):
 class THUGAddonPreferences(bpy.types.AddonPreferences):
     bl_idname = ADDON_NAME
 
+    thps2_exe_path: StringProperty(
+        name="THPS2 Executable",
+        subtype="FILE_PATH",
+        default="",
+        description="Your THawk2.exe (PC retail). The park editor's piece tables are read from it when importing THPS2 parks")
+    thps2_data_dir: StringProperty(
+        name="THPS2 Data Folder",
+        subtype="DIR_PATH",
+        default="",
+        description="The folder with the game's PSX files (SKED1.PSX, ...). Leave empty to look next to the park file")
+
     line_width: FloatProperty(name="Line Width", min=0, max=15, default=10, description="Size of autorail lines displayed in the viewport")
 
     autorail_edge_color: FloatVectorProperty(
@@ -151,6 +162,10 @@ class THUGAddonPreferences(bpy.types.AddonPreferences):
         layout.prop(self, "game_data_dir_thug1")
         layout.prop(self, "game_data_dir_thug2")
         layout.prop(self, "game_data_dir_thugpro")
+        box = layout.box()
+        box.label(text="THPS2 parks")
+        box.prop(self, "thps2_exe_path")
+        box.prop(self, "thps2_data_dir")
         
         for prop in ["autorail_edge_color",
                      "rail_end_connection_color",
