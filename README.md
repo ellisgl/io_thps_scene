@@ -59,6 +59,26 @@ The import keeps what the export needs to rebuild the level as it was: each obje
 
 Exported over a different level, an imported scene is written like a new one: only its start points, rails and kill zones, because the other nodes belong to the level they came from.
 
+### Gaps
+
+A level built from a new scene can't have gaps of its own yet. An imported stock level keeps its gaps, but only when it's exported over the level it came from.
+
+In THPS2, a gap is two trigger zones. Touching the first opens the gap, with a gap id and the second zone's model name checksum. Touching the second zone completes it. The game then looks the id up in a gap table to find the gap's name and score. These tables are compiled into `THawk2.exe`, and the game picks one when a level starts:
+
+| Gap table | Used by | Gaps |
+|---|---|---|
+| Early levels | Levels 1 to 10 | 415 |
+| Late levels | Downhill Jam, Skate Park and Warehouse | 132 |
+| Custom parks | Custom parks; filled in from the park when it loads | 16 |
+
+THPSource2 mods can only replace data files, so a mod can't add gaps or rename them. A custom level could only reuse a gap from the replaced level's table, with that gap's stock name and score.
+
+Custom gaps would need THPSource2 to read a gap file from the mod and add it to the table when the level starts, as it already does for custom parks. That runs into career saves:
+
+* Each level has a range of gap ids in the executable. Only gaps in that range count toward its gap checklist.
+* The save marks found gaps by their position among the level's gaps.
+* Custom gaps inside a level's range would mix up that level's saved gaps. Custom gaps with ids outside every range would score and show their names, but wouldn't count toward the career.
+
 ## What does not work still
 
 Visualization of surface flags is still disabled. Its drawing code has been ported from the old BGL API (Blender OpenGL, removed in Blender 5.0) to the `gpu` module, but it has not been tested yet, so it stays off behind `DRAW_COLLISION_OVERLAY` in `ui_draw.py`.
