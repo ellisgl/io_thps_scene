@@ -506,6 +506,10 @@ def read_meshes_thps2(reader, printer, num_objects, directory, operator, psx_dat
         bm.verts.index_update()
         bm.normal_update()
         bm.to_mesh(blender_mesh)
+        # The materials' Vertex Color node reads the default colour attribute; unset, it reads
+        # black in Blender 5 and the level renders unlit
+        blender_mesh.color_attributes.active_color_name = "color"
+        blender_mesh.color_attributes.default_color_name = "color"
         # Each face's own normal (game axes, 4096 = 1), so an unchanged face exports it again
         if psx_data["version_num"] != VERSION_NUM_THPS1 and len(m_face_normals) == len(blender_mesh.polygons):
             normals = blender_mesh.attributes.new("thps2_normal", 'FLOAT_VECTOR', 'FACE')

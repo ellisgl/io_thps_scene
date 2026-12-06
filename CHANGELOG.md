@@ -3,6 +3,9 @@
 ## Surface flag overlay, park faces, restart menu
 * The surface flag overlay works again. It is drawn with the `gpu` module's built-in shaders in place of the old BGL code, and shows when the face collision colours toggle is on. Face colours, kill zones (drawn as trigger faces), autorail edges, rail connections and light volumes are drawn. The overlay is rebuilt only when a drawn object or its data changes, not on every redraw. `bglx.py` is gone.
 * THPS2 park import: like the game, the import now leaves out the wall faces that neighbouring pieces turn to each other (THPSource2's `out_remove_hidden`). Faces count as hidden when a facing, coplanar face of a neighbour covers them, leaving less than 301 square units, or at most 1/32 of the face. Pieces of kind 1 and floor pieces are left alone, as in the game. A piece with hidden faces gets its own mesh; the option **Hide Faces Between Pieces** turns it off. Snap Pieces and Rebuild Floor hides them again after moving pieces. In the 50 stock parks, about half of the piece faces are hidden (1244 of 2468 in PARK0), and every park still exports byte for byte.
+* Imported THPS2 levels and parks render properly in EEVEE again. Two Blender 5 changes had made them dark, grainy and half see-through:
+** The `color` attribute is now the mesh's default colour attribute. The materials' Vertex Color node reads the default one, and without it, it read black.
+** Opaque materials (shared with the other games) now set their Transparent/Diffuse mix fully to diffuse. Its default of 0.5 used to be ignored for opaque materials, and since Blender 4.2 it isn't.
 * THPS2 level export: the warning that the restart menu was cut to 19 names now shows only when a restart uses the menu the export makes. A level whose restarts all keep their own menus no longer gets it. Skate Heaven still does, because one of its restarts (`Re_2P`) has a malformed menu and falls back to the made one.
 
 # 5 December 2026

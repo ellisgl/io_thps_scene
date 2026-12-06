@@ -192,7 +192,11 @@ def update_node_tree(self, context, material = None):
             node_tree.links.new(node_sm.inputs[0], nodes_alpha[0].outputs[0]) # Final Alpha -> Mix Shader [fac]
     else:
         mat.blend_method = 'OPAQUE'
-    
+        # Fully the diffuse shader: since 4.2 EEVEE no longer ignores the transparent half of
+        # the mix in opaque materials, and the mix's default 0.5 made them half see-through
+        if not is_additive:
+            node_sm.inputs[0].default_value = 1.0
+
     if ((mat.thug_material_props.no_backface_culling == True) or (blend_modes[0] in [ 'vBLEND_MODE_BLEND', 'vBLEND_MODE_BLEND_FIXED' ])) and not mat.thug_material_props.single_sided:
         mat.use_backface_culling = False
     else:
