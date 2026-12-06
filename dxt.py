@@ -1467,3 +1467,80 @@ def encode_color_block( dest, block, flags, pos ):
     putlong16( dest, max16, pos )
     putlong16( dest, min16, pos+2 )
     putlong32( dest, indices, pos+4 )
+
+
+#----------------------------------------------------------------------------------
+#- DXT1/DXT5 decompression. Replaces the old bgl/OpenGL upload-and-readback path
+#- (bgl was removed in Blender 5.0). Returns a flat float32 RGBA array (0..1) whose
+#- rows are in the same order as the blocks in the file, i.e. the first block row
+#- becomes Blender pixel row 0, matching what glGetTexImage used to return.
+#----------------------------------------------------------------------------------
+def _expand_565( c ):
+    c = c.astype( np.uint32 )
+    r = ( c >> 11 ) & 0x1F
+    g = ( c >> 5 ) & 0x3F
+    b = c & 0x1F
+    return np.stack( ( ( r << 3 ) | ( r >> 2 ), ( g << 2 ) | ( g >> 4 ), ( b << 3 ) | ( b >> 2 ) ), axis=-1 ).astype( np.float32 )
+
+def _decode_color_blocks( blocks, dxt1 ):
+    # blocks: (N, 8) uint8 -> (N, 16, 4) float32 in 0..255
+    c0 = blocks[:, 0].astype( np.uint16 ) | ( blocks[:, 1].astype( np.uint16 ) << 8 )
+    c1 = blocks[:, 2].astype( np.uint16 ) | ( blocks[:, 3].astype( np.uint16 ) << 8 )
+    idx = blocks[:, 4:8].copy().view( '<u4' ).reshape( -1 )
+    col0 = _expand_565( c0 )
+    col1 = _expand_565( c1 )
+    n = blocks.shape[0]
+    pal = np.empty( ( n, 4, 4 ), dtype=np.float32 )
+    pal[:, 0, :3] = col0
+    pal[:, 1, :3] = col1
+    pal[:, :, 3] = 255.0
+    four = ( c0 > c1 ) if dxt1 else np.ones( n, dtype=bool )
+    pal[:, 2, :3] = np.where( four[:, None], ( 2 * col0 + col1 ) / 3.0, ( col0 + col1 ) / 2.0 )
+    pal[:, 3, :3] = np.where( four[:, None], ( col0 + 2 * col1 ) / 3.0, 0.0 )
+    pal[:, 3, 3] = np.where( four, 255.0, 0.0 )
+    shifts = np.arange( 16, dtype=np.uint32 ) * 2
+    sel = ( idx[:, None] >> shifts[None, :] ) & 3
+    return np.take_along_axis( pal, sel[:, :, None].astype( np.intp ), axis=1 )
+
+def _decode_dxt5_alpha( blocks ):
+    # blocks: (N, 8) uint8 -> (N, 16) float32 in 0..255
+    a0 = blocks[:, 0].astype( np.float32 )
+    a1 = blocks[:, 1].astype( np.float32 )
+    bits = np.zeros( blocks.shape[0], dtype=np.uint64 )
+    for i in range( 6 ):
+        bits |= blocks[:, 2 + i].astype( np.uint64 ) << np.uint64( 8 * i )
+    eight = a0 > a1
+    pal = np.empty( ( blocks.shape[0], 8 ), dtype=np.float32 )
+    pal[:, 0] = a0
+    pal[:, 1] = a1
+    for i in range( 1, 7 ):
+        pal[:, 1 + i] = np.where( eight, ( ( 7 - i ) * a0 + i * a1 ) / 7.0, 0.0 )
+    for i in range( 1, 5 ):
+        pal[:, 1 + i] = np.where( eight, pal[:, 1 + i], ( ( 5 - i ) * a0 + i * a1 ) / 5.0 )
+    pal[:, 6] = np.where( eight, pal[:, 6], 0.0 )
+    pal[:, 7] = np.where( eight, pal[:, 7], 255.0 )
+    shifts = ( np.arange( 16, dtype=np.uint64 ) * np.uint64( 3 ) )
+    sel = ( ( bits[:, None] >> shifts[None, :] ) & np.uint64( 7 ) ).astype( np.intp )
+    return np.take_along_axis( pal, sel, axis=1 )
+
+def dxt_decompress( data, width, height, dxt_version ):
+    bw = max( 1, ( width + 3 ) // 4 )
+    bh = max( 1, ( height + 3 ) // 4 )
+    block_size = 8 if dxt_version == 1 else 16
+    raw = np.frombuffer( bytes( data ), dtype=np.uint8, count=bw * bh * block_size ).reshape( bw * bh, block_size )
+
+    if dxt_version == 1:
+        texels = _decode_color_blocks( raw, True )
+    else:
+        texels = _decode_color_blocks( raw[:, 8:16], False )
+        if dxt_version == 5:
+            texels[:, :, 3] = _decode_dxt5_alpha( raw[:, 0:8] )
+        else: # DXT3: explicit 4-bit alpha
+            a = raw[:, 0:8]
+            nib = np.stack( ( a & 0x0F, a >> 4 ), axis=-1 ).reshape( -1, 16 ).astype( np.float32 )
+            texels[:, :, 3] = nib * 17.0
+
+    # (bh, bw, 4, 4, 4) -> (bh*4, bw*4, 4)
+    img = texels.reshape( bh, bw, 4, 4, 4 ).transpose( 0, 2, 1, 3, 4 ).reshape( bh * 4, bw * 4, 4 )
+    img = img[:height, :width]
+    return ( img / 255.0 ).astype( np.float32 ).reshape( -1 )

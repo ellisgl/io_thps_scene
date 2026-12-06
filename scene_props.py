@@ -1,5 +1,4 @@
 import bpy
-import bgl
 from bpy.props import *
 import glob
 from . constants import *
@@ -504,25 +503,32 @@ class THUGBouncyProps(bpy.types.PropertyGroup):
     contact: FloatVectorProperty(name="Contact", description="A point used for collision detection")
     
 #----------------------------------------------------------------------------------
+#- A named list entry. Blender 5.x made `name` read-only on bare PropertyGroup
+#- collection items, so lists that we fill from Python need their own type.
+#----------------------------------------------------------------------------------
+class THUGNamedItem(bpy.types.PropertyGroup):
+    name: StringProperty(name="Name")
+
+#----------------------------------------------------------------------------------
 #- A list of node names by type, used by the WindowManager to fill
 #- autocomplete lists on other properties
 #----------------------------------------------------------------------------------
 class THUGNodeListProps(bpy.types.PropertyGroup):
-    paths: CollectionProperty(type=bpy.types.PropertyGroup)
-    restarts: CollectionProperty(type=bpy.types.PropertyGroup)
-    meshes: CollectionProperty(type=bpy.types.PropertyGroup)
-    scripts: CollectionProperty(type=bpy.types.PropertyGroup)
-    templates: CollectionProperty(type=bpy.types.PropertyGroup)
+    paths: CollectionProperty(type=THUGNamedItem)
+    restarts: CollectionProperty(type=THUGNamedItem)
+    meshes: CollectionProperty(type=THUGNamedItem)
+    scripts: CollectionProperty(type=THUGNamedItem)
+    templates: CollectionProperty(type=THUGNamedItem)
     
 #----------------------------------------------------------------------------------
 #- A list of base game assets, used to fill autocomplete lists in scenes,
 #- when the base game path and target game are set
 #----------------------------------------------------------------------------------
 class THUGAssetListProps(bpy.types.PropertyGroup):
-    models: CollectionProperty(type=bpy.types.PropertyGroup)
-    skins: CollectionProperty(type=bpy.types.PropertyGroup)
-    images: CollectionProperty(type=bpy.types.PropertyGroup)
-    particle_textures: CollectionProperty(type=bpy.types.PropertyGroup)
+    models: CollectionProperty(type=THUGNamedItem)
+    skins: CollectionProperty(type=THUGNamedItem)
+    images: CollectionProperty(type=THUGNamedItem)
+    particle_textures: CollectionProperty(type=THUGNamedItem)
     
 #----------------------------------------------------------------------------------
 #- Level obj properties! There's a lot of them!
@@ -1174,8 +1180,8 @@ def register_props():
 
     bpy.types.WindowManager.thug_all_nodes = PointerProperty(type=THUGNodeListProps)
     bpy.types.WindowManager.thug_game_assets = PointerProperty(type=THUGAssetListProps)
-    bpy.types.WindowManager.thug_all_rails = CollectionProperty(type=bpy.types.PropertyGroup)
-    bpy.types.WindowManager.thug_all_restarts = CollectionProperty(type=bpy.types.PropertyGroup)
+    bpy.types.WindowManager.thug_all_rails = CollectionProperty(type=THUGNamedItem)
+    bpy.types.WindowManager.thug_all_restarts = CollectionProperty(type=THUGNamedItem)
     bpy.types.WindowManager.thug_pathnode_props = PointerProperty(type=THUGPathNodeUIProps)
 
     bpy.types.Scene.thug_level_props = PointerProperty(type=THUGLevelProps)

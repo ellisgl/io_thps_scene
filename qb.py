@@ -2,7 +2,6 @@ import bpy
 import os
 import struct
 from bpy.props import *
-import bgl
 from pprint import pprint
 from . import autorail, helpers
 from . constants import *
@@ -1308,7 +1307,7 @@ def export_qb(filename, directory, target_game, operator=None):
                 if ob.type == 'EMPTY' and ob.thug_empty_props and ob.thug_empty_props.empty_type == 'CubemapProbe' \
                     and ob.thug_cubemap_props and ob.thug_cubemap_props.exported == True:
                     cm_pos = to_thug_coords(ob.location)
-                    cm_file = "{}\{}.dds".format(filename, ob.name)
+                    cm_file = "{}\\{}.dds".format(filename, ob.name)
                     bbox, bbox_min, bbox_max, bbox_mid = get_bbox_from_node(ob)
                     p("\t:i $UGPlus_AddReflectionProbe$ $pos$ = {} $box_min$ = {} $box_max$ = {} $tex_file$ = {}".format(
                         v3(cm_pos)
@@ -1319,7 +1318,7 @@ def export_qb(filename, directory, target_game, operator=None):
                 elif ob.type == 'EMPTY' and ob.thug_empty_props and ob.thug_empty_props.empty_type == 'LightProbe' \
                     and ob.thug_cubemap_props and ob.thug_cubemap_props.exported == True:
                     cm_pos = to_thug_coords(ob.location)
-                    cm_file = "{}\{}.dds".format(filename, ob.name)
+                    cm_file = "{}\\{}.dds".format(filename, ob.name)
                     p("\t:i $UGPlus_AddLightProbe$ $pos$ = {} $tex_file$ = {}".format(
                         v3(cm_pos)
                         , blub_str(cm_file) ) )
@@ -1404,7 +1403,7 @@ def export_qb(filename, directory, target_game, operator=None):
                         p("\t:i $SetTerrain{}$\n".format(terrain_type))
 
             if target_game == "THUG1":
-                p(""":i call $LoadSound$ arguments %s(22,"Shared\Water\FallWater") $FLAG_PERM$\n""")
+                p(""":i call $LoadSound$ arguments %s(22,"Shared\\Water\\FallWater") $FLAG_PERM$\n""")
 
 
             p("""

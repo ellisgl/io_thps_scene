@@ -246,7 +246,7 @@ def export_scn_sectors(output_file, operator=None, is_model=False):
                     mesh_flags |= 0x400
                     
                 w("I", mesh_flags)  # mesh flags
-                w("L", mat_checksum)  # material checksum
+                w("I", mat_checksum)  # material checksum
                 w("I", 1)  # num of index lod levels
 
                 strip = get_triangle_strip(final_mesh, bm, mat_faces, split_verts, flags) #(bm) #(ob)

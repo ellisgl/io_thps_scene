@@ -207,7 +207,7 @@ def do_export(operator, context, target_game):
 
         if self.generate_col_file:
             t = ExportThread(target=export_col, args=(filename + ext_col, path, target_game, self))
-            t.setDaemon(True)
+            t.daemon = True
             t.setName("export_col")
             threads.append(t)
             t.start()
@@ -216,7 +216,7 @@ def do_export(operator, context, target_game):
             self.report({'OPERATOR'}, "Generating scene file... ")
             
             t = ExportThread(target=export_scn, args=(filename + ext_scn, path, target_game, self, is_model))
-            t.setDaemon(True)
+            t.daemon = True
             t.setName("export_scn")
             threads.append(t)
             t.start()
@@ -224,7 +224,7 @@ def do_export(operator, context, target_game):
         if self.generate_scripts_files:
             self.report({'OPERATOR'}, "Generating QB files... ")
             t = ExportThread(target=export_qb, args=(filename, path, target_game, self))
-            t.setDaemon(True)
+            t.daemon = True
             t.setName("export_qb")
             threads.append(t)
             t.start()

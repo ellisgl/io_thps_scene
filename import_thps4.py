@@ -401,7 +401,6 @@ def read_sectors_th4(is_desa, reader, printer, num_sectors, context, operator=No
             for l in blender_mesh.loops:
                 new_normals.append(vertex_normals[l.vertex_index])
             blender_mesh.normals_split_custom_set(new_normals)
-            blender_mesh.use_auto_smooth = True
 
 
 

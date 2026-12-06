@@ -296,7 +296,6 @@ def read_sectors_ug1(reader, printer, num_sectors, context, operator=None, outpu
             for l in blender_mesh.loops:
                 new_normals.append(vertex_normals[l.vertex_index])
             blender_mesh.normals_split_custom_set(new_normals)
-            blender_mesh.use_auto_smooth = True
 
         new_objects.append(blender_object)
 

@@ -23,6 +23,9 @@ def show_message_box(message, title = '', icon = 'INFO'):
         lines = message.split("\n")
         for ln in lines:
             self.layout.label(text = ln)
+    if bpy.app.background:
+        print("{}: {}".format(title, message))
+        return
     bpy.context.window_manager.popup_menu(draw, title = title, icon = icon)
 
 #----------------------------------------------------------------------------------
@@ -110,7 +113,7 @@ def get_vertices_thug(obj):
 def get_uv_index(obj, uv_name):
     uv_index = -1
     found = False
-    for map in obj.data.uv_textures:
+    for map in obj.data.uv_layers:
         uv_index += 1
         if map.name == str(uv_name):
             found = True

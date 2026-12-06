@@ -1,3 +1,22 @@
+# 5 December 2026
+
+## Blender 5.x compatibility
+* The addon now loads and runs on Blender 5.x (tested on 5.3). `bl_info` now requires Blender 5.0.
+* Removed all uses of the `bgl` module, which Blender 5.0 deleted.
+** The surface flag overlay now sets GPU state through `gpu.state`. It is still disabled (see `DRAW_COLLISION_OVERLAY` in `ui_draw.py`) until it has been tested.
+** DXT1/DXT5 textures in `.tex` files are now decoded in Python with NumPy (`dxt_decompress` in `dxt.py`) instead of being uploaded to and read back from OpenGL.
+* Replaced old `bpy.ops` context-override dicts with `context.temp_override`, and `mesh.vertex_color_add` with `vertex_colors.new`.
+* Removed `use_auto_smooth` from the importers. Custom normals apply without it since Blender 4.1.
+* Lightmap baking: bake margin is now set through `scene.render.bake.margin`.
+* The node, mesh, script and asset lists now use a named item type, since Blender 5.x made `name` read-only on bare `PropertyGroup` items. This fixes an error on file load.
+* Replaced the `LIGHTPROBE_CUBEMAP` icon with `LIGHTPROBE_SPHERE`.
+
+## Other fixes found while testing
+* Un-baking with "Clear to vertex colors" works again. It was writing RGB values into RGBA vertex colors, calling `Image.pack(as_png=True)` and setting per-face UV images. None of these have worked since Blender 2.8.
+* THUG1 and THPS4 scene export wrote material checksums with `struct.pack("L")`, which is 8 bytes on Linux and macOS. The files could not be loaded there. They are now always 4 bytes.
+* `assets/dxtcompressor` is now marked executable in git, so texture export works on Linux from a fresh clone.
+* Message boxes print to the console when Blender runs in background mode instead of crashing.
+
 # 7 October 2025
 
 ## Lightmap group fixes

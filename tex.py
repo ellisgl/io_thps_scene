@@ -147,7 +147,6 @@ def get_all_mipmaps(image, mm_offset = 0):
 
 #----------------------------------------------------------------------------------
 def import_img(path, img_name):
-    import bgl
     p = Printer()
     p.on = True
     p("Opening IMG file {}...", path)
@@ -205,7 +204,6 @@ def import_img(path, img_name):
     return blend_img
         
 def read_tex(reader, printer):
-    import bgl
     global name_format
     r = reader
     p = printer
@@ -267,34 +265,10 @@ def read_tex(reader, printer):
             elif j == 0 and dxt_version in (1, 5):  
                 data_bytes = r.buf[r.offset:r.offset+data_size]
                 blend_img = bpy.data.images.new(str(checksum), img_width, img_height, alpha=True)
-                blend_img.gl_load()
                 blend_img.thug_image_props.compression_type = "DXT5" if dxt_version == 5 else "DXT1"
                 blend_img.thug_image_props.mip_levels = levels
-                image_id = blend_img.bindcode
-                if image_id == 0:
-                    print("Got 0 bindcode for " + blend_img.name)
-                else:
-                    buf = bgl.Buffer(bgl.GL_BYTE, len(data_bytes))
-                    buf[:] = data_bytes
-                    bgl.glBindTexture(bgl.GL_TEXTURE_2D, image_id)
-                    bgl.glCompressedTexImage2D(
-                        bgl.GL_TEXTURE_2D,
-                        0,
-                        COMPRESSED_RGBA_S3TC_DXT5_EXT if dxt_version == 5 else COMPRESSED_RGBA_S3TC_DXT1_EXT,
-                        img_width, #level_img_width,
-                        img_height, #level_img_height,
-                        0,
-                        len(data_bytes),
-                        buf)
-                    del buf
-
-                    buf_size = img_width * img_height * 4
-                    # LOG.debug(buf_size)
-                    buf = bgl.Buffer(bgl.GL_FLOAT, buf_size)
-                    bgl.glGetTexImage(bgl.GL_TEXTURE_2D, 0, bgl.GL_RGBA, bgl.GL_FLOAT, buf)
-                    blend_img.pixels = buf
-                    blend_img.pack()
-                    del buf
+                blend_img.pixels.foreach_set(dxt_decompress(data_bytes, img_width, img_height, dxt_version))
+                blend_img.pack()
 
             r.offset += data_size
             
@@ -661,7 +635,7 @@ class THUGImgToImages(bpy.types.Operator, ImportHelper):
     directory: StringProperty(name="Directory")
 
     # Selected files
-    files: CollectionProperty(type=bpy.types.PropertyGroup)
+    files: CollectionProperty(type=bpy.types.OperatorFileListElement)
     
     def execute(self, context):
         filename = self.filename

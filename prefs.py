@@ -1,6 +1,5 @@
 import bpy
 from bpy.props import *
-import bgl
 import os
 from . constants import *
 __reload_order_index__ = -20

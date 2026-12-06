@@ -103,7 +103,7 @@ def get_filler_image(color, img_name, img_size, persist=False):
     img.pixels = pixels
     if persist:
         img.use_fake_user = True
-        img.pack(as_png=True)
+        img.pack()
     return img
     
     
@@ -126,9 +126,10 @@ def store_materials(obj, remove_mats = False):
                 original_mats.append(mat_slot.material.name)
             
     if remove_mats == True:
-        for i in range(len(obj.material_slots)):
-            obj.active_material_index = i
-            bpy.ops.object.material_slot_remove({'object': obj})
+        with bpy.context.temp_override(object=obj):
+            for i in range(len(obj.material_slots)):
+                obj.active_material_index = i
+                bpy.ops.object.material_slot_remove()
 
     if not "is_baked" in obj or obj["is_baked"] == False:
         obj["original_mats"] = original_mats
@@ -143,9 +144,10 @@ def restore_mats(obj, stored_mats):
     for mat_slot in obj.material_slots:
         new_mats.append(mat_slot.material)
 
-    for i in range(len(obj.material_slots)):
-        obj.active_material_index = i
-        bpy.ops.object.material_slot_remove({'object': obj})
+    with bpy.context.temp_override(object=obj):
+        for i in range(len(obj.material_slots)):
+            obj.active_material_index = i
+            bpy.ops.object.material_slot_remove()
         
     for mat in stored_mats:
         #mat.use_nodes = False
@@ -277,14 +279,11 @@ def setup_cycles_nodes(node_tree, diffuse_tex = None, normal_tex = None, color =
     
     
 def avg_color(color_list):
-    color = Color()
+    # Vertex colors are RGBA since Blender 2.80, so average all four channels
     len_list = len(color_list)
-    
-    for col in color_list:
-        color += col
-    if len_list > 0:
-        color /= len_list
-    return color
+    if len_list == 0:
+        return (0.0, 0.0, 0.0, 1.0)
+    return tuple(sum(c[i] for c in color_list) / len_list for i in range(4))
 
 #----------------------------------------------------------------------------------
 #- Removes baked vertex color data on specified objects
@@ -338,7 +337,6 @@ def convert_bake_to_vcs(scene, meshes, layer_name, smooth=True):
         print('Flattening bake for {} into vertex colors from texture {}...'.format(obj.name, lightmap_img.name))
         for p in obdata.polygons:
             for loop in p.loop_indices:
-                obdata.uv_layers['Lightmap'].data[p.index].image = get_filler_image([1.0, 1.0, 1.0, 1.0], "_tmp_white", 16, True)
                 co = obdata.uv_layers['Lightmap'].data[loop].uv
                 x_co = round(co[0] * (image_size_x - 1))
                 y_co = round(co[1] * (image_size_y - 1))
@@ -351,13 +349,11 @@ def convert_bake_to_vcs(scene, meshes, layer_name, smooth=True):
                 b = uv_pixels[pixelNumber*4 + 2]
                 a = uv_pixels[pixelNumber*4 + 3]
                 
-                col_in = r, g, b # texture-color
-                col_result = [r,g,b] # existing / 'base' color
-                col_result = col_in
+                col_result = (r, g, b, 1.0)
                 
                 # Full black is likely a pixel sampled outside the bake result
                 if r == 0.0 and g == 0.0 and b == 0.0: 
-                    bake_vcs.data[loop].color = 0.5, 0.5, 0.5
+                    bake_vcs.data[loop].color = 0.5, 0.5, 0.5, 1.0
                 else:
                     bake_vcs.data[loop].color = col_result
                 
@@ -365,7 +361,7 @@ def convert_bake_to_vcs(scene, meshes, layer_name, smooth=True):
             # Do a second pass to smooth the vertex colors (average the loop colors)
             col_map = {}
             for l in obdata.loops:
-                col = bake_vcs.data[l.index].color
+                col = tuple(bake_vcs.data[l.index].color)
                 try:
                     col_map[l.vertex_index].append(col)
                 except KeyError:
@@ -490,8 +486,7 @@ def bake_thug_vcs(meshes, context):
         
         # Add the 'color' vertex color channel (used by THUG) and make sure we are baking onto it
         if "color" not in ob.data.vertex_colors:
-            bpy.ops.mesh.vertex_color_add({"object": ob})
-            ob.data.vertex_colors[len(ob.data.vertex_colors)-1].name = 'color'
+            ob.data.vertex_colors.new(name='color')
         ob.data.vertex_colors["color"].active_render = True
         
         # Also grab the original mesh data so we can remap the material assignments
@@ -666,7 +661,8 @@ def bake_hl2_lightmaps(meshes, context):
             uvs_are_new = True
             bpy.ops.object.mode_set(mode='EDIT')
             bpy.ops.mesh.select_all(action='SELECT')
-            bpy.ops.mesh.uv_texture_add({"object": ob})
+            with context.temp_override(object=ob):
+                bpy.ops.mesh.uv_texture_add()
             ob.data.uv_layers[len(ob.data.uv_layers)-1].name = 'Lightmap'
             ob.data.uv_layers['Lightmap'].active = True
             
@@ -783,7 +779,7 @@ def bake_hl2_lightmaps(meshes, context):
             bpy.context.scene.render.bake.use_pass_direct = True
             
             if scene.thug_bake_automargin:
-                scene.render.bake_margin = 2 # Used to be bake_margin
+                scene.render.bake.margin = 2
             if ob.thug_lightmap_quality != 'Custom':
                 if ob.thug_lightmap_quality == 'Draft':
                     scene.cycles.samples = 32
@@ -1013,7 +1009,8 @@ def bake_ugplus_lightmaps(meshes, context):
             uvs_are_new = True
             bpy.ops.object.mode_set(mode='EDIT')
             bpy.ops.mesh.select_all(action='SELECT')
-            bpy.ops.mesh.uv_texture_add({"object": ob})
+            with context.temp_override(object=ob):
+                bpy.ops.mesh.uv_texture_add()
             ob.data.uv_layers[len(ob.data.uv_layers)-1].name = 'Lightmap'
             ob.data.uv_layers['Lightmap'].active = True
             
@@ -1100,7 +1097,7 @@ def bake_ugplus_lightmaps(meshes, context):
                 bpy.context.scene.render.bake.use_pass_direct = False
             
             if scene.thug_bake_automargin:
-                scene.render.bake_margin = 1 # Used to be bake_margin
+                scene.render.bake.margin = 1
             if ob.thug_lightmap_quality != 'Custom':
                 if ob.thug_lightmap_quality == 'Draft':
                     scene.cycles.samples = 16
@@ -1516,7 +1513,7 @@ def bake_thug_lightmap_groups(meshes, group_name, context):
                     bpy.context.scene.render.bake.use_pass_direct = True
 
         if scene.thug_bake_automargin:
-            scene.render.bake_margin = 2 # Used to be bake_margin
+            scene.render.bake.margin = 2
         if ob.thug_lightmap_quality != 'Custom':
             if ob.thug_lightmap_quality == 'Draft':
                 scene.cycles.samples = 32
@@ -2005,7 +2002,7 @@ def bake_thug_lightmaps(meshes, context):
                         bpy.context.scene.render.bake.use_pass_direct = True
 
             if scene.thug_bake_automargin:
-                scene.render.bake_margin = 2 # Used to be bake_margin
+                scene.render.bake.margin = 2
             if ob.thug_lightmap_quality != 'Custom':
                 if ob.thug_lightmap_quality == 'Draft':
                     scene.cycles.samples = 32
@@ -2954,7 +2951,7 @@ class UnBakeLightmaps(bpy.types.Operator):
         bpy.ops.object.select_all(action='DESELECT')
 
         t = export.ExportThread(target=unbake, args=(meshes, self))
-        t.setDaemon(True)
+        t.daemon = True
         t.setName('unbake')
         threads.append(t)
         t.start()
@@ -3215,7 +3212,7 @@ class THUG_PT_LightingTools(bpy.types.Panel):
         elif ob.type == 'EMPTY' and ob.thug_empty_props and ob.thug_empty_props.empty_type in ['CubemapProbe','LightProbe']:
             box = self.layout.box().column(True)
             tmp_row = box.row().split()
-            tmp_row.column().operator(RenderCubemaps.bl_idname, text=RenderCubemaps.bl_label, icon='LIGHTPROBE_CUBEMAP')
+            tmp_row.column().operator(RenderCubemaps.bl_idname, text=RenderCubemaps.bl_label, icon='LIGHTPROBE_SPHERE')
 
         #if context.space_data.viewport_shade == 'TEXTURED':
         #    self.layout.row().prop(context.scene, "lightmap_view", expand=False)

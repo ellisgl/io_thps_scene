@@ -1,5 +1,4 @@
 import bpy
-import bgl
 import bmesh
 import mathutils
 from bpy.props import *

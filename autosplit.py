@@ -1,5 +1,4 @@
 import bpy
-import bgl
 import bmesh
 import collections
 from bpy.props import *

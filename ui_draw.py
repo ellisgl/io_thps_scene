@@ -1,5 +1,5 @@
 import bpy
-import bgl
+import gpu
 from bpy.props import *
 from mathutils import Vector
 
@@ -26,6 +26,7 @@ from . script_template import *
 
 # PROPERTIES
 #############################################
+DRAW_COLLISION_OVERLAY = False
 draw_stuff_objects = set()
 draw_handle = None
 draw_stuff_dirty = True
@@ -58,6 +59,12 @@ def draw_stuff_pre_load_cleanup(*args):
     draw_batches = []
     
 #----------------------------------------------------------------------------------
+def _restore_gpu_state():
+    gpu.state.face_culling_set('NONE')
+    gpu.state.blend_set('NONE')
+    gpu.state.line_width_set(1.0)
+
+#----------------------------------------------------------------------------------
 @bpy.app.handlers.persistent
 def draw_stuff():
     from . bglx import glColor4f, glVertex3f, glBegin, glEnd, GL_LINES, GL_TRIANGLES, GL_LINE_STRIP #, GL_POLYGON
@@ -73,32 +80,21 @@ def draw_stuff():
     TRIGGER_FLAG = FACE_FLAGS["mFD_TRIGGER"]
     NON_COLLIDABLE_FLAG = FACE_FLAGS["mFD_NON_COLLIDABLE"]
 
-    _tmp_buf = bgl.Buffer(bgl.GL_FLOAT, 1)
-    
-    if not _tmp_buf[0]:
+    # The overlay has been disabled since the Blender 2.8 port (the old code bailed
+    # out early on a zero-filled GL buffer). Set this to True to re-enable it.
+    if not DRAW_COLLISION_OVERLAY:
         return
-    
-    bgl.glGetFloatv(bgl.GL_POLYGON_OFFSET_FACTOR, _tmp_buf)
-    old_offset_factor = _tmp_buf[0]
-    bgl.glGetFloatv(bgl.GL_POLYGON_OFFSET_UNITS, _tmp_buf)
-    old_offset_units = _tmp_buf[0]
-    del _tmp_buf
 
     objects = set([ob.name for ob in ctx.selected_objects] if ctx.mode == "OBJECT" else [ctx.object.name])
     if draw_stuff_objects != objects:
         draw_stuff_dirty = True
         
     if not draw_stuff_dirty:
-        bgl.glCullFace(bgl.GL_BACK)
-        bgl.glEnable(bgl.GL_CULL_FACE)
-        bgl.glEnable(bgl.GL_POLYGON_OFFSET_FILL)
-        bgl.glPolygonOffset(-2, -2)
-
-        bgl.glEnable(bgl.GL_BLEND)
-        bgl.glBlendFunc(bgl.GL_SRC_ALPHA, bgl.GL_ONE_MINUS_SRC_ALPHA);
+        gpu.state.face_culling_set('BACK')
+        gpu.state.blend_set('ALPHA')
 
         prefs = ctx.preferences.addons[ADDON_NAME].preferences
-        bgl.glLineWidth(prefs.line_width)
+        gpu.state.line_width_set(prefs.line_width)
         
         for bi in draw_batches:
             if bi == None: continue
@@ -106,26 +102,19 @@ def draw_stuff():
             bi[1].uniform_float("color", bi[2])
             bi[0].draw(bi[1])
             
-        bgl.glPolygonOffset(old_offset_factor, old_offset_units)
-        bgl.glDisable(bgl.GL_POLYGON_OFFSET_FILL)
-        bgl.glDisable(bgl.GL_CULL_FACE)
+        _restore_gpu_state()
         return
         
     draw_batches = []
     bm = None
     try:
-        bgl.glCullFace(bgl.GL_BACK)
-        bgl.glEnable(bgl.GL_CULL_FACE)
-        bgl.glEnable(bgl.GL_POLYGON_OFFSET_FILL)
-        bgl.glPolygonOffset(-2, -2)
-
-        bgl.glEnable(bgl.GL_BLEND)
-        bgl.glBlendFunc(bgl.GL_SRC_ALPHA, bgl.GL_ONE_MINUS_SRC_ALPHA);
+        gpu.state.face_culling_set('BACK')
+        gpu.state.blend_set('ALPHA')
 
         prefs = ctx.preferences.addons[ADDON_NAME].preferences
         depsgraph = bpy.context.evaluated_depsgraph_get()
 
-        bgl.glLineWidth(prefs.line_width)
+        gpu.state.line_width_set(prefs.line_width)
 
         draw_stuff_objects = objects
         bdobs = {ob.name: ob for ob in bpy.data.objects}
@@ -152,7 +141,7 @@ def draw_stuff():
                     draw_batches.append(glEnd())
 
             # Draw previews for area lights - tube/sphere lights and area lights
-            if (ob and ob.type == 'LAMP'):
+            if (ob and ob.type == 'LIGHT'):
                 if ob.data.thug_light_props.light_type == 'TUBE':
                     if ob.data.thug_light_props.light_end_pos != (0, 0, 0):
                         glBegin(GL_LINES)
@@ -173,9 +162,8 @@ def draw_stuff():
                     bbox, bbox_min, bbox_max, bbox_mid = get_bbox_from_node(ob)
                     
                     # 50% alpha, 2 pixel width line
-                    bgl.glEnable(bgl.GL_BLEND)
                     glColor4f(1.0, 0.0, 0.0, 0.5)
-                    bgl.glLineWidth(4)
+                    gpu.state.line_width_set(4)
                     
                     glBegin(GL_LINE_STRIP)
                     glVertex3f(*bbox[0])
@@ -190,7 +178,7 @@ def draw_stuff():
                     glVertex3f(*bbox[4])
                     draw_batches.append(glEnd())
 
-                    glBegin(bgl.GL_LINES)
+                    glBegin(GL_LINES)
                     glVertex3f(*bbox[1])
                     glVertex3f(*bbox[5])
                     glVertex3f(*bbox[2])
@@ -256,8 +244,7 @@ def draw_stuff():
     finally:
         draw_stuff_dirty = False
         if bm: bm.free()
-        bgl.glPolygonOffset(old_offset_factor, old_offset_units)
-        bgl.glDisable(bgl.GL_POLYGON_OFFSET_FILL)
+        _restore_gpu_state()
 
 
 

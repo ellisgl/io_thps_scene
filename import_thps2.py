@@ -601,7 +601,7 @@ def import_texlib_th2(filename, directory, context, operator):
                                 if px[3] < 1.0:
                                     is_trans = True
                         blend_img.pixels = [chan for px in list(reversed(pixels)) for chan in px]
-                        blend_img.pack(as_png=True)
+                        blend_img.pack()
                         
                         # Also create the material!
                         new_mat = bpy.data.materials.new("THPSMat_{}".format(hex(tex_hash)))
@@ -638,7 +638,7 @@ def import_texlib_th2(filename, directory, context, operator):
                                 if px[3] < 1.0:
                                     is_trans = True
                         blend_img.pixels = [chan for px in list(reversed(pixels)) for chan in px]
-                        blend_img.pack(as_png=True)
+                        blend_img.pack()
                         
                         # Also create the material!
                         new_mat = bpy.data.materials.new("THPSMat_{}".format(hex(tex_hash)))
