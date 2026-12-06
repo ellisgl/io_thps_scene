@@ -24,6 +24,10 @@ The park editor's piece tables are read from your own copy of the game. Before i
 * **THPS2 Executable:** the path to your game executable.
 * **THPS2 Data Folder (optional):** the folder with `SKED1.PSX` to `SKED4.PSX` and their `_L`, `_W` and `_T` files. If you leave it empty, the importer looks in the folder that holds the `.prk` file.
 
+To edit a park, move, turn (about Z, in quarter turns), duplicate or delete its pieces. To add pieces or start a new park, use Add > THPS2 Park. Add > THPS2 Park > Snap Pieces and Rebuild Floor puts the pieces on the grid and shows the floor the game will build.
+
+File > Export > THPS2 Custom Park (.prk) writes the park. Export stops on anything the park editor would refuse, such as overlapping pieces or pieces outside the grid; the console lists every problem. THPSource2 keeps custom parks in its `Saves` folder.
+
 ## What does not work still
 
 Visualization of surface flags is still disabled. Its drawing code has been ported from the old BGL API (Blender OpenGL, removed in Blender 5.0) to the `gpu` module, but it has not been tested yet, so it stays off behind `DRAW_COLLISION_OVERLAY` in `ui_draw.py`.

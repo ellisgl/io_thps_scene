@@ -4,7 +4,7 @@
 # Builds a THPS2 park in the scene: the park editor's pieces from the theme's model
 # library (SKED<n>.PSX), placed on the park's grid, with the floor the game generates
 # under them and the surroundings for the park's size (SKED<n>_W<size>.PSX).
-# The format and layout rules are in thps2_park.py.
+# The format and layout rules are in thps2_park.py; export is in export_thps2_park.py.
 
 import bpy
 import math
@@ -14,15 +14,21 @@ from . constants import ADDON_NAME
 from . import thps2_park as tp
 from . import_thps2 import import_psx_th2, load_texlib_for, find_file_ci, empty_texlib
 
-PARK_PROP = "thps2_park"            # scene: the park's header, gaps and trailing table
+PARK_PROP = "thps2_park"            # scene: the park as it was last read or written
 PIECE_PROP = "thps2_piece"          # object: theme piece id (= model index in SKED<n>.PSX)
+GAPS_PROP = "thps2_gaps"            # object: the gap ends on the piece, as item, end, item, end, ...
+GAME_SCALE = 2.25                   # game units per Blender unit (from_thps_coords)
 
 
 # METHODS
 #############################################
 def game_to_blender(v):
     # Same mapping as from_thps_coords: game y points down
-    return (v[0] / 2.25, v[2] / 2.25, -v[1] / 2.25)
+    return (v[0] / GAME_SCALE, v[2] / GAME_SCALE, -v[1] / GAME_SCALE)
+
+
+def blender_to_game(v):
+    return (v[0] * GAME_SCALE, -v[2] * GAME_SCALE, v[1] * GAME_SCALE)
 
 
 def library_collection_name(theme):
@@ -33,19 +39,80 @@ def piece_mesh_name(theme, piece_id, tables):
     return "{}_{:03d}_{}".format(tp.library_name(theme), piece_id, tables.name(piece_id, theme))
 
 
-def resolve_paths(context, park_directory):
-    """(exe path, data folder) from the add-on preferences."""
+def park_data(scene):
+    """The scene's stored park: a dict with name, data (the .prk bytes, hex) and data_dir."""
+    data = scene.get(PARK_PROP)
+    return data.to_dict() if data is not None and hasattr(data, "to_dict") else data
+
+
+def stored_park(scene):
+    data = park_data(scene)
+    if not data or "data" not in data:
+        return None
+    return tp.Park.from_bytes(bytes.fromhex(data["data"]))
+
+
+def store_park_data(scene, park, name, data_dir):
+    scene[PARK_PROP] = {
+        "name": name,
+        "data": park.to_bytes().hex(),
+        "data_dir": data_dir,
+    }
+
+
+def resolve_paths(context, fallback_dir):
+    """(exe path, data folder) from the add-on preferences. With no data folder set, the
+    folder the scene's park was imported from, then `fallback_dir`."""
     prefs = context.preferences.addons[ADDON_NAME].preferences
     exe = bpy.path.abspath(prefs.thps2_exe_path) if prefs.thps2_exe_path else ""
-    data_dir = bpy.path.abspath(prefs.thps2_data_dir) if prefs.thps2_data_dir else park_directory
+    if prefs.thps2_data_dir:
+        data_dir = bpy.path.abspath(prefs.thps2_data_dir)
+    else:
+        stored = park_data(context.scene) or {}
+        data_dir = stored.get("data_dir") or fallback_dir
     return exe, data_dir
 
 
-def load_library(context, operator, tables, theme, data_dir, load_tex):
+class ParkLibrary:
+    """What placing a theme's pieces needs: the piece tables (from THawk2.exe), the pieces'
+    shapes (from SKED<n>.PSX) and the data folder."""
+    def __init__(self, context, theme, fallback_dir=""):
+        exe, self.data_dir = resolve_paths(context, fallback_dir)
+        if not exe or not os.path.isfile(exe):
+            raise tp.ParkFormatError("Set your THawk2.exe in the add-on preferences (THPS2 parks): the park editor's piece tables are read from it.")
+        self.tables = tp.PieceTables.from_exe(exe)
+        self.theme = theme
+        self.lib_file = find_file_ci(self.data_dir, tp.library_name(theme) + ".psx")
+        if not self.lib_file:
+            raise tp.ParkFormatError("Cannot find {}.PSX in {}".format(tp.library_name(theme), self.data_dir))
+        self.shapes = tp.library_shapes(os.path.join(self.data_dir, self.lib_file), self.tables, theme)
+
+
+_library_cache = {}
+
+
+def park_library(context, theme, fallback_dir=""):
+    """A ParkLibrary, kept while the executable, the data folder and the library file stay
+    the same."""
+    exe, data_dir = resolve_paths(context, fallback_dir)
+    key = (exe, data_dir, theme)
+    lib = _library_cache.get(key)
+    try:
+        stamp = (os.path.getmtime(exe), os.path.getmtime(os.path.join(data_dir, lib.lib_file))) if lib else None
+    except OSError:
+        stamp = None
+    if lib is None or stamp != lib.stamp:
+        lib = ParkLibrary(context, theme, fallback_dir)
+        lib.stamp = (os.path.getmtime(exe), os.path.getmtime(os.path.join(lib.data_dir, lib.lib_file)))
+        _library_cache[key] = lib
+    return lib
+
+
+def load_library(context, operator, lib, load_tex=True):
     """The theme's piece meshes, keyed by piece id. They are loaded once per .blend file and
     kept, one object per piece, in an excluded 'THPS2 Library' collection; placing a piece
     in the park links its mesh."""
-    lib_name = tp.library_name(theme)
+    theme = lib.theme
     coll_name = library_collection_name(theme)
     coll = bpy.data.collections.get(coll_name)
     if coll:
@@ -53,17 +120,15 @@ def load_library(context, operator, tables, theme, data_dir, load_tex):
         if meshes:
             return meshes
 
-    psx_file = find_file_ci(data_dir, lib_name + ".psx")
-    if not psx_file:
-        raise tp.ParkFormatError("Cannot find {}.PSX in {}".format(lib_name, data_dir))
-    texlib = load_texlib_for(psx_file, data_dir, context, operator, load_tex)
-    mesh_list, _objects = import_psx_th2(psx_file, data_dir, context, operator, texlib, {}, create_objects=False)
+    psx_file = lib.lib_file
+    texlib = load_texlib_for(psx_file, lib.data_dir, context, operator, load_tex)
+    mesh_list, _objects = import_psx_th2(psx_file, lib.data_dir, context, operator, texlib, {}, create_objects=False)
 
     coll = bpy.data.collections.new(coll_name)
     context.scene.collection.children.link(coll)
     meshes = {}
     for piece_id, mesh in enumerate(mesh_list):
-        mesh.name = piece_mesh_name(theme, piece_id, tables)
+        mesh.name = piece_mesh_name(theme, piece_id, lib.tables)
         ob = bpy.data.objects.new(mesh.name, mesh)
         ob[PIECE_PROP] = piece_id
         ob["thps2_theme"] = theme
@@ -108,59 +173,96 @@ def _set_excluded(context, collection, excluded):
         layer_coll.exclude = excluded
 
 
-def store_park_data(scene, park, name):
-    scene[PARK_PROP] = {
-        "name": name,
-        "magic": park.magic,
-        "version": park.version,
-        "theme": park.theme,
-        "items": [item.hex() for item in park.items],
-        "trailing": park.trailing.hex(),
-    }
+def new_piece_object(lib, meshes, placement, collection, gap_ends=()):
+    """An object for a placed piece (a tp.Placement), linking the library's mesh."""
+    theme = lib.theme
+    ob = bpy.data.objects.new(lib.tables.name(placement.piece_id, theme), meshes[placement.piece_id])
+    ob.location = game_to_blender(placement.position)
+    ob.rotation_euler = (0.0, 0.0, math.radians(90.0 * placement.rotation))
+    ob[PIECE_PROP] = placement.piece_id
+    ob["thps2_theme"] = theme
+    ob["thps2_floor"] = placement.is_floor
+    set_piece_cell(ob, placement.x, placement.z, placement.layer, placement.rotation, gap_ends)
+    collection.objects.link(ob)
+    return ob
+
+
+def set_piece_cell(ob, x, z, layer, rotation, gap_ends=()):
+    ob["thps2_cell"] = (x, z, layer)
+    ob["thps2_rotation"] = rotation
+    flat = [v for pair in gap_ends for v in pair]
+    if flat:
+        ob[GAPS_PROP] = flat
+    elif GAPS_PROP in ob:
+        del ob[GAPS_PROP]
+
+
+def piece_gap_ends(ob):
+    flat = list(ob.get(GAPS_PROP, []))
+    return [(flat[i], flat[i + 1]) for i in range(0, len(flat) - 1, 2)]
+
+
+def park_collections(context, name, create=True):
+    """The park's collection and its Pieces and Floor children."""
+    park_name = "THPS2 Park {}".format(name)
+    park_coll = bpy.data.collections.get(park_name)
+    if park_coll is None:
+        if not create:
+            return None, None, None
+        park_coll = bpy.data.collections.new(park_name)
+        context.scene.collection.children.link(park_coll)
+    children = []
+    for suffix in ("Pieces", "Floor"):
+        child_name = "{} {}".format(name, suffix)
+        child = bpy.data.collections.get(child_name)
+        if child is None:
+            child = bpy.data.collections.new(child_name)
+            park_coll.children.link(child)
+        children.append(child)
+    return park_coll, children[0], children[1]
+
+
+def build_floor(lib, meshes, park, collection):
+    """Replace the objects in `collection` with the floor the game builds for `park`."""
+    for ob in list(collection.objects):
+        bpy.data.objects.remove(ob, do_unlink=True)
+    count = 0
+    for p in tp.layout(park, lib.tables, lib.shapes):
+        if p.is_floor:
+            new_piece_object(lib, meshes, p, collection)
+            count += 1
+    return count
 
 
 def import_park(context, operator, filepath, load_tex=True, with_floor=True, with_world=True):
-    exe, data_dir = resolve_paths(context, os.path.dirname(filepath))
-    if not exe or not os.path.isfile(exe):
-        raise tp.ParkFormatError("Set your THawk2.exe in the add-on preferences (THPS2 parks): the park editor's piece tables are read from it.")
-    tables = tp.PieceTables.from_exe(exe)
     park = tp.Park.load(filepath)
-    theme = park.theme
-
-    meshes = load_library(context, operator, tables, theme, data_dir, load_tex)
-    lib_file = find_file_ci(data_dir, tp.library_name(theme) + ".psx")
-    shapes = tp.library_shapes(os.path.join(data_dir, lib_file), tables, theme)
+    lib = park_library(context, park.theme, os.path.dirname(filepath))
+    meshes = load_library(context, operator, lib, load_tex)
 
     name = os.path.splitext(os.path.basename(filepath))[0]
     park_coll = bpy.data.collections.new("THPS2 Park {}".format(name))
     context.scene.collection.children.link(park_coll)
-    pieces_coll = bpy.data.collections.new("{} Pieces".format(name))
-    floor_coll = bpy.data.collections.new("{} Floor".format(name))
-    park_coll.children.link(pieces_coll)
-    if with_floor:
-        park_coll.children.link(floor_coll)
+    name = park_coll.name[len("THPS2 Park "):]      # unique if the park was imported before
+    _coll, pieces_coll, floor_coll = park_collections(context, name)
 
+    gaps = tp.gaps_by_piece(park)
     counts = {"pieces": 0, "floor": 0, "world": 0}
-    for p in tp.layout(park, tables, shapes):
-        if p.is_floor and not with_floor:
+    for p in tp.layout(park, lib.tables, lib.shapes):
+        if p.is_floor:
             continue
-        ob = bpy.data.objects.new(tables.name(p.piece_id, theme), meshes[p.piece_id])
-        ob.location = game_to_blender(p.position)
-        ob.rotation_euler = (0.0, 0.0, math.radians(90.0 * p.rotation))
-        ob[PIECE_PROP] = p.piece_id
-        ob["thps2_theme"] = theme
-        ob["thps2_cell"] = (p.x, p.z, p.layer)
-        ob["thps2_rotation"] = p.rotation
-        ob["thps2_floor"] = p.is_floor
-        (floor_coll if p.is_floor else pieces_coll).objects.link(ob)
-        counts["floor" if p.is_floor else "pieces"] += 1
+        new_piece_object(lib, meshes, p, pieces_coll, gaps.get((p.x, p.z, p.layer), []))
+        counts["pieces"] += 1
+    if with_floor:
+        counts["floor"] = build_floor(lib, meshes, park, floor_coll)
+    else:
+        bpy.data.collections.remove(floor_coll)
 
     if with_world:
         world_coll = bpy.data.collections.new("{} World".format(name))
         park_coll.children.link(world_coll)
-        counts["world"] = load_world(context, operator, park, data_dir, load_tex, world_coll)
+        counts["world"] = load_world(context, operator, park, lib.data_dir, load_tex, world_coll)
 
-    store_park_data(context.scene, park, name)
+    store_park_data(context.scene, park, name, lib.data_dir)
     return park, counts
 
 

@@ -1,5 +1,21 @@
 # 5 December 2026
 
+## THPS2 custom park (.prk) export and editing
+* New exporter: File > Export > THPS2 Custom Park (.prk). It writes the park's pieces from their objects.
+** Each piece's location and Z rotation give its cell, layer and quarter turn, snapped to the grid. You can move, turn, duplicate and delete pieces like any other object.
+** An imported park that you have not changed exports byte for byte as it was read. All 50 stock parks were checked this way.
+** Gaps follow their pieces: a moved piece takes its gap ends with it. A deleted piece frees its gaps, as the park editor does.
+** Pieces the park editor would refuse stop the export, and the console lists them. This covers pieces outside the grid, overlapping pieces, two pieces in one slot, stacks taller than 5 layers and more than 6 Horse start points.
+** Pieces that don't rest on level ground produce a warning. So do gaps whose pieces were turned or moved apart.
+** The export can change the park's size.
+** After a successful export, the scene matches the file: pieces sit exactly on their cells.
+* Add > THPS2 Park menu:
+** New THPS2 Park: an empty park of a chosen theme and size.
+** Add THPS2 Park Piece: a searchable list of the theme's park editor pieces. The piece is placed on the cell under the 3D cursor.
+** Snap Pieces and Rebuild Floor: puts every piece on its cell, runs the export checks and rebuilds the generated floor.
+* The scene now keeps the whole park file it was read from, and each piece keeps the gap ends on it. Parks imported with the 5 December import (before export existed) are exported as new parks, so their gaps are lost. Re-import them to keep the gaps.
+* Not checked: the park editor's memory budgets, which depend on the game's free memory at run time. A park much denser than the editor allows may not load.
+
 ## THPS2 custom park (.prk) import
 * New importer: File > Import > THPS2 Custom Park (.prk). It builds a park from the park editor's pieces in the theme's model library (`SKED<n>.PSX`). Each piece is placed on its cell with its layer and rotation.
 ** The floor and risers the game generates under the pieces are built too. So are the surroundings for the park's size (`SKED<n>_W<size>.PSX`). Both can be turned off.

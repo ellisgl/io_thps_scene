@@ -9,6 +9,7 @@
 # The piece tables are not shipped with the add-on: they are read from the user's
 # own THawk2.exe.
 
+import math
 import struct
 
 PRK_MAGIC = 0x4e25          # current format
@@ -37,6 +38,12 @@ KIND_SUNKEN = 0x04          # in game: no floor under it above ground level
 FILL_IDS = [ 0x15, 0x24, 0x24, 0x24, 0x24 ]
 FILL_2X1_IDS = [ 0x17, 0x2b, 0x2b, 0x2b, 0x2b ]
 FILL_2X2_IDS = [ 0x76, 0x2a, 0x2a, 0x2a, 0x2a ]
+
+# Start points, as theme 0 ids; the park editor takes up to 6 Horse start points
+START_P1_ID = 0x72
+START_P2_ID = 0x73
+START_HORSE_ID = 0x74
+MAX_HORSE_STARTS = 6
 
 # Addresses in THawk2.exe (retail PC build)
 EXE_PIECE_RECORDS = 0x00528820
@@ -243,6 +250,36 @@ class Park:
         with open(path, "rb") as f:
             return cls.from_bytes(f.read())
 
+    @classmethod
+    def new(cls, version, theme):
+        """An empty park, as the park editor starts one (level_gen_maps.cpp)."""
+        park = cls()
+        park.version, park.theme = version, theme
+        width, depth = park.size
+        park.cells = [ParkCell([0xff] * NUM_LAYERS, [0] * NUM_LAYERS, 1) for _ in range(width * depth)]
+        park.items = [blank_item(i) for i in range(NUM_ITEMS)]
+        park.trailing = (b"AAA" + b"\0" * 5) * (TRAILING_BYTES // 8)
+        return park
+
+    def save(self, path):
+        with open(path, "wb") as f:
+            f.write(self.to_bytes())
+
+    def upgrade(self):
+        """An older (0x4e24) park's items in the current layout, as the game converts them
+        when it loads one and saves it again."""
+        if self.magic == PRK_MAGIC:
+            return
+        items = []
+        for old in self.items:
+            new = bytearray(old[:8])
+            new += struct.pack("<H", old[8])   # each end's turn, and the marker above them
+            new += bytes([old[9]])
+            new += old[10:ITEM_BYTES - 1]
+            items.append(bytes(new))
+        self.items = items
+        self.magic = PRK_MAGIC
+
     def to_bytes(self):
         width, depth = self.size
         if len(self.cells) != width * depth:
@@ -264,6 +301,56 @@ class Park:
             # The game pads the file to a multiple of 0x80
             out += bytes([FILL_BYTE]) * (((content + 0x7f) & ~0x7f) - content)
         return bytes(out)
+
+
+#----------------------------------------------------------------------------------
+#- Item records (gaps)
+#----------------------------------------------------------------------------------
+# A record in the current format: bytes 0-1 the x of each end, 2-3 the layer, 4-5 the z;
+# a word of nibbles (the gap's edges at each end); a word with each end's turn (2 bits)
+# and the marker above them; the score byte; the name. Marker 0x80 is a free record.
+ITEM_FREE = 0x80
+ITEM_DISABLED = 0x81
+
+
+def blank_item(index):
+    """A free record, as a new park has it: 'Gap <n>'."""
+    item = bytearray([FILL_BYTE] * ITEM_BYTES)
+    struct.pack_into("<H", item, 8, (ITEM_FREE << 4) | 0xf)
+    item[10] = 0
+    name = "Gap {}".format(index + 1).encode("ascii")
+    item[11:11 + len(name) + 1] = name + b"\0"
+    return bytes(item)
+
+
+def item_marker(item):
+    return struct.unpack_from("<H", item, 8)[0] >> 4
+
+
+def item_is_used(item):
+    return item_marker(item) not in (ITEM_FREE, ITEM_DISABLED)
+
+
+def item_name(item):
+    return item[11:].split(b"\0", 1)[0].decode("ascii", "replace")
+
+
+def item_end(item, end):
+    """(x, layer, z) of one end of a record."""
+    return (item[end], item[2 + end], item[4 + end])
+
+
+def item_with_end(item, end, x, layer, z):
+    item = bytearray(item)
+    item[end], item[2 + end], item[4 + end] = x, layer, z
+    return bytes(item)
+
+
+def item_freed(item):
+    item = bytearray(item)
+    high = struct.unpack_from("<H", item, 8)[0]
+    struct.pack_into("<H", item, 8, (high & 0xf) | (ITEM_FREE << 4))
+    return bytes(item)
 
 
 #----------------------------------------------------------------------------------
@@ -436,12 +523,212 @@ def layout(park, tables, shapes, in_game=True):
                         continue
                     if piece_id not in shapes:
                         raise ParkFormatError("Piece id {} has no model in the theme's library".format(piece_id))
-                    a, b = shapes[piece_id].offsets(rotation)
-                    px = (x - width // 2) * CELL_SIZE + a
-                    pz = (depth // 2 - z) * CELL_SIZE - b
-                    py = -LAYER_HEIGHT * k
-                    placements.append(Placement(piece_id, x, z, k, rotation, is_floor, (px, py, pz)))
+                    position = position_of(x, z, k, rotation, shapes[piece_id], park.size)
+                    placements.append(Placement(piece_id, x, z, k, rotation, is_floor, position))
     return placements
+
+
+#----------------------------------------------------------------------------------
+#- Building a park from placed pieces (the export side)
+#----------------------------------------------------------------------------------
+class ParkPiece:
+    """A piece to write: its theme piece id, origin cell, layer and quarter turns.
+    `gap_ends` are the (item, end) pairs of the gaps that end on it, and `original` the
+    (x, z, layer, rotation) it had when it was read, if it was read from a park."""
+    __slots__ = ("piece_id", "x", "z", "layer", "rotation", "label", "gap_ends", "original")
+
+    def __init__(self, piece_id, x, z, layer, rotation, label="", gap_ends=(), original=None):
+        self.piece_id = piece_id
+        self.x, self.z, self.layer = x, z, layer
+        self.rotation = rotation & 3
+        self.label = label or "piece {}".format(piece_id)
+        self.gap_ends = [tuple(e) for e in gap_ends]
+        self.original = tuple(original) if original is not None else None
+
+
+def position_of(x, z, layer, rotation, shape, size):
+    """Where build_pieces puts a piece: (x, y, z) in game units (y points down)."""
+    width, depth = size
+    a, b = shape.offsets(rotation)
+    return ((x - width // 2) * CELL_SIZE + a, -LAYER_HEIGHT * layer, (depth // 2 - z) * CELL_SIZE - b)
+
+
+def cell_at(position, size):
+    """The cell (x, z) and layer a point in game units is in."""
+    width, depth = size
+    px, py, pz = position
+    return (math.floor(px / CELL_SIZE) + width // 2, depth // 2 - 1 - math.floor(pz / CELL_SIZE),
+            round(-py / LAYER_HEIGHT))
+
+
+def cell_from_position(position, rotation, shape, size):
+    """The inverse of layout(): a piece's position in game units -> (x, z, layer) and how
+    far, in game units, the position is from that cell's exact spot."""
+    width, depth = size
+    a, b = shape.offsets(rotation)
+    px, py, pz = position
+    fx = (px - a) / CELL_SIZE + width // 2
+    fz = depth // 2 - (pz + b) / CELL_SIZE
+    fk = -py / LAYER_HEIGHT
+    x, z, k = round(fx), round(fz), round(fk)
+    off = max(abs(fx - x) * CELL_SIZE, abs(fz - z) * CELL_SIZE, abs(fk - k) * LAYER_HEIGHT)
+    return x, z, k, off
+
+
+def gaps_by_piece(park):
+    """(x, z, layer) of a piece -> the (item, end) pairs of the used gaps that end on it."""
+    ends = {}
+    for i, item in enumerate(park.items):
+        if not item_is_used(item):
+            continue
+        for end in range(2):
+            x, layer, z = item_end(item, end)
+            ends.setdefault((x, z, layer), []).append((i, end))
+    return ends
+
+
+def build_park(base, pieces, tables, shapes):
+    """A park with `base`'s header, gaps and trailing table and the given pieces (a list of
+    ParkPiece). Returns (park, errors, warnings): with errors the park must not be written.
+    Every check follows what the park editor allows (level_editor_cursor.cpp, cursor_place)."""
+    errors, warnings = [], []
+    park = Park()
+    park.magic, park.version, park.theme = base.magic, base.version, base.theme
+    park.items = list(base.items)
+    park.trailing = base.trailing
+    park.upgrade()
+    width, depth = park.size
+    same_grid = len(base.cells) == width * depth
+    park.padding = base.padding if same_grid else b""
+    theme = park.theme
+
+    slots = {}              # (x, z, layer) -> piece stored there
+    occupied = {}           # (x, z, layer) -> piece that fills the slot
+    heights = [[1] * width for _ in range(depth)]
+    good = []
+    for piece in pieces:
+        shape = shapes.get(piece.piece_id)
+        if shape is None or tables.find(piece.piece_id, theme) is None:
+            errors.append("{}: piece {} is not a {} park piece".format(piece.label, piece.piece_id, THEME_NAMES[theme]))
+            continue
+        try:
+            tables.list_position(piece.piece_id, theme)
+        except ParkFormatError as e:
+            errors.append("{}: {}".format(piece.label, e))
+            continue
+        w, d = shape.footprint(piece.rotation)
+        solid = bool(tables.kind(piece.piece_id, theme) & KIND_SOLID)
+        height = shape.layers if solid else 1
+        if piece.x < 0 or piece.z < 0 or piece.x + w > width or piece.z + d > depth:
+            errors.append("{}: cell ({}, {}) with its {}x{} footprint is outside the {}x{} park".format(
+                piece.label, piece.x, piece.z, w, d, width, depth))
+            continue
+        if piece.layer < 0 or piece.layer + height > NUM_LAYERS:
+            errors.append("{}: layer {} is out of range (pieces stack up to {} layers)".format(piece.label, piece.layer, NUM_LAYERS))
+            continue
+        key = (piece.x, piece.z, piece.layer)
+        if key in slots:
+            errors.append("{} and {} are both at cell ({}, {}), layer {}".format(slots[key].label, piece.label, *key))
+            continue
+        slots[key] = piece
+        clash = None
+        for zz in range(piece.z, piece.z + d):
+            for xx in range(piece.x, piece.x + w):
+                for k in range(piece.layer, piece.layer + height):
+                    other = occupied.get((xx, zz, k))
+                    if other is not None and clash is None:
+                        clash = other
+                    occupied[(xx, zz, k)] = piece
+                if solid:
+                    heights[zz][xx] = max(heights[zz][xx], piece.layer + height + 1)
+        heights[piece.z][piece.x] = max(heights[piece.z][piece.x], piece.layer + 1)
+        if clash is not None:
+            errors.append("{} overlaps {}".format(piece.label, clash.label))
+        good.append((piece, shape, w, d, solid, height))
+
+    # A piece rests on the ground the solid pieces under it make (the editor only places
+    # a piece on level ground). One that does not is still written: the game fills the
+    # layers under its own cell.
+    for piece, shape, w, d, solid, height in good:
+        grounds = set()
+        for zz in range(piece.z, piece.z + d):
+            for xx in range(piece.x, piece.x + w):
+                ground = 0
+                for k in range(piece.layer):
+                    below = occupied.get((xx, zz, k))
+                    if below is not None and tables.kind(below.piece_id, theme) & KIND_SOLID:
+                        ground = k + 1
+                grounds.add(ground)
+        if grounds != {piece.layer}:
+            warnings.append("{} at cell ({}, {}), layer {} does not rest on level ground".format(
+                piece.label, piece.x, piece.z, piece.layer))
+
+    starts = {}
+    for piece, *_rest in good:
+        rec = tables.find(piece.piece_id, theme)
+        starts[rec.ids[0]] = starts.get(rec.ids[0], 0) + 1
+    if starts.get(START_HORSE_ID, 0) > MAX_HORSE_STARTS:
+        errors.append("The park has {} Horse start points; the park editor takes up to {}".format(
+            starts[START_HORSE_ID], MAX_HORSE_STARTS))
+    for start_id, who in ((START_P1_ID, "Player 1"), (START_P2_ID, "Player 2")):
+        if starts.get(start_id, 0) > 1:
+            warnings.append("The park has {} {} start points; the park editor keeps one".format(starts[start_id], who))
+
+    park.cells = []
+    for z in range(depth):
+        for x in range(width):
+            old = base.cells[z * width + x] if same_grid else None
+            refs = [0xff] * NUM_LAYERS
+            # Empty slots keep whatever turn the cell had: the game leaves it there
+            rotations = list(old.rotations) if old else [0] * NUM_LAYERS
+            for k in range(NUM_LAYERS):
+                piece = slots.get((x, z, k))
+                if piece is not None:
+                    refs[k] = tables.list_position(piece.piece_id, theme)
+                    rotations[k] = piece.rotation
+            park.cells.append(ParkCell(refs, rotations, heights[z][x]))
+
+    _rebuild_gaps(park, [g[0] for g in good], warnings)
+    return park, errors, warnings
+
+
+def _rebuild_gaps(park, pieces, warnings):
+    """Move the ends of every used gap to where its pieces are now; free the gaps whose
+    piece is gone, as the park editor does when a piece is deleted."""
+    claims = {}
+    for piece in pieces:
+        for item_end_pair in piece.gap_ends:
+            claims.setdefault(item_end_pair, []).append(piece)
+    for i, item in enumerate(park.items):
+        if not item_is_used(item):
+            continue
+        name = item_name(item)
+        moved = []
+        new = item
+        for end in range(2):
+            was = item_end(item, end)
+            owners = claims.get((i, end), [])
+            if not owners:
+                new = None
+                break
+            if len(owners) > 1:
+                # A duplicated piece copies its gap ends: keep the one that has not moved
+                stay = [p for p in owners if (p.x, p.layer, p.z) == was]
+                owner = stay[0] if stay else owners[0]
+                warnings.append("Gap '{}': {} pieces claim one end; kept {}".format(name, len(owners), owner.label))
+            else:
+                owner = owners[0]
+            if owner.original is not None and owner.original[3] != owner.rotation:
+                warnings.append("Gap '{}': {} was turned; check the gap in the park editor".format(name, owner.label))
+            moved.append((owner.x - was[0], owner.layer - was[1], owner.z - was[2]))
+            new = item_with_end(new, end, owner.x, owner.layer, owner.z)
+        if new is None:
+            park.items[i] = item_freed(item)
+            warnings.append("Gap '{}' was removed: a piece it ends on is gone".format(name))
+            continue
+        if moved[0] != moved[1]:
+            warnings.append("Gap '{}': its ends moved apart; check the gap in the park editor".format(name))
+        park.items[i] = new
 
 
 def read_psx_model_bboxes(path):
