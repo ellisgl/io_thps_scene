@@ -1,5 +1,12 @@
 # 5 December 2026
 
+## THPS2 trigger zones
+* New: kill zones for THPS2 levels. Set a mesh's Zone to Kill Zone under Object Properties > THPS2 Trigger Zone, and pick the Restart it sends the skater to (none: the Player 1 start). The export makes its faces trigger faces, not solid and not drawn, and adds a back face to each, because the game only finds a trigger face from its front.
+* Imported levels keep their trigger zones. The PSX import stores each model's name checksum on its object (`thps2_model`), and the `_T.TRG` import stores each zone's script and links on the object (`thps2_trigger`). The export gives those models their checksums back and writes the zones' command points, linked to the re-exported start points. This covers the game's kill zones and gaps; gaps only work over the level they came from, because their definitions are in the game.
+* A trigger zone too big for one model is cut into pieces that share its name, so every piece fires.
+* `thps2_trg.py`: `TriggerNode` writes command points (node type 6). It rebuilds 3226 of the game's 3234 byte for byte; the other 8 hold scripts that run past their node, which the import skips.
+* Checked in THPSource2: a skater crossing a kill zone in a new scene is sent to the zone's restart, or to the Player 1 start. Chopper Drop, imported and exported, now matches the original frame for frame, its kill zone included. The other levels are unchanged.
+
 ## THPS2 level round trip (edit a stock level)
 * THPS2 `.psx` import: a new option, **Start points and rails**, also reads the level's `_T.TRG`. Start points become Restart empties, facing the way the skater faces, and rails become Rail curves, one per kind of rail. The level's start-up script and each start point's script are stored on the scene and the empties.
 * Imported THPS2 faces keep their quads, their game surface flags (`thps2_surface`) and their game normals (`thps2_normal`). Collision flags now come from the surface flags; the non-collidable flag (bit 0) and the trigger zone flag (bit 1) are now known.

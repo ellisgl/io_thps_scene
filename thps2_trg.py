@@ -17,6 +17,7 @@ NODE_AUTOEXEC = 4
 NODE_RESTART = 8
 NODE_RAIL_POINT = 10
 NODE_RAIL_START = 11
+NODE_COMMAND_POINT = 6
 NODE_TERMINATOR = 0xff
 
 SCRIPT_END = 0xffff
@@ -30,6 +31,7 @@ OP_LOAD_LEVEL = 0x80                # name (restart: the level geometry, "load_r
 OP_START_RESTART = 0x8c             # name of the one-player start
 OP_OBJECTS_NAME = 0x8e              # name ("set_competition_name"; the levels give their _O file)
 OP_INITIAL_STATE = 0x93             # one word
+OP_KILL_SKATER = 0x98               # nothing: the skater back at the one restart the node links to (KILLBRUCE)
 OP_REVERB = 0x9d                    # one word
 OP_A6 = 0xa6                        # one word (every level sets it after the fog)
 OP_A9 = 0xa9                        # one word
@@ -280,6 +282,36 @@ class ScriptNode:
 
     def build(self, offset):
         return struct.pack("<H", self.type) + encode_script(self.commands, offset + 2)
+
+
+class TriggerNode:
+    """A command point (type 6): the script a trigger zone runs when the skater touches it.
+    `key` is the zone's model name checksum (the level PSX's name for the model with the
+    trigger faces); `links` are the node indices its commands act on (KILLBRUCE, 0x98, puts
+    the skater at the one restart it links to)."""
+    type = NODE_COMMAND_POINT
+
+    def __init__(self, key, commands, links=()):
+        self.key = key
+        self.commands = commands
+        self.links = list(links)
+
+    def build(self, offset):
+        out = bytearray(struct.pack("<HH", self.type, len(self.links)))
+        for link in self.links:
+            out += struct.pack("<H", link)
+        while (offset + len(out)) & 3:
+            out += b"\0"
+        out += struct.pack("<I", self.key)
+        out += encode_script(self.commands, offset + len(out))
+        return bytes(out)
+
+
+def trigger_info(data, offset):
+    """(links, key, script start) of a command point (type 6) at file offset `offset`."""
+    links = node_links(data)
+    at = ((offset + 4 + 2 * len(links) + 3) & ~3) - offset
+    return links, struct.unpack_from("<I", data, at)[0], at + 4
 
 
 def autoexec_script(data):

@@ -30,7 +30,9 @@ RAIL_TRIGGER_PROP = "thps2_rail_trigger"   # curve: the rail's trigger word (kin
 RESTART_SCRIPT_PROP = "thps2_restart_script"  # restart empty: an imported restart's script (JSON)
 MAX_RESTART_NAMES = 19      # the game keeps up to 19 names for its restart menu
 AUTOEXEC_PROP = "thps2_autoexec"            # scene: an imported level's autoexec script (JSON)
-NODE_INDEX_PROP = "thps2_node_index"        # restart empty: its node's place in the imported file
+NODE_INDEX_PROP = "thps2_node_index"
+MODEL_PROP = lv.MODEL_PROP
+TRIGGER_PROP = "thps2_trigger"              # object: an imported trigger zone's script and links (JSON)        # restart empty: its node's place in the imported file
 
 
 # METHODS
@@ -193,10 +195,9 @@ def _color_layer(bm, mesh):
 
 
 def mesh_faces(context, ob, builder, textures, counts, warnings):
-    # The object becomes one model at its own location where it fits. (An imported model's
-    # own name is not given back: the game treats some named models specially, which made
-    # the skater's runs differ from the stock levels'.)
-    builder.set_group(ob.name, origin=blender_to_game(ob.matrix_world.translation))
+    # The object becomes one model at its own location where it fits. Only a trigger zone's
+    # model gets a name of its own back: its command point finds it by it.
+    builder.set_group(ob.name, origin=blender_to_game(ob.matrix_world.translation), name=zone_key(ob))
     depsgraph = context.evaluated_depsgraph_get()
     evaluated = ob.evaluated_get(depsgraph)
     mesh = evaluated.to_mesh()
@@ -216,6 +217,7 @@ def mesh_faces(context, ob, builder, textures, counts, warnings):
         surface_layer = bm.faces.layers.int.get("thps2_surface")
         normal_layer = bm.faces.layers.float_vector.get("thps2_normal")
         materials = [slot.material for slot in ob.material_slots]
+        zone = is_kill_zone(ob)
         for f in bm.faces:
             mat = materials[f.material_index] if f.material_index < len(materials) else None
             collision = f[collision_layer] if collision_layer else 0
@@ -238,11 +240,20 @@ def mesh_faces(context, ob, builder, textures, counts, warnings):
             if color_layer is not None:
                 colors = [tuple(max(0, min(255, round(c * 128))) for c in tuple(l[color_layer])[:3]) for l in loops]
             surface = lv.collision_to_surface(collision, f[surface_layer] if surface_layer else 0)
+            if zone:
+                # a zone's faces only mark it: not solid, not drawn
+                surface = (surface & ~(lv.SURFACE_NON_COLLIDABLE | lv.SURFACE_TRIGGER)) | lv.SURFACE_TRIGGER
+                invisible, texture, texels = True, None, None
             builder.add(lv.LevelFace(points, uvs=texels, texture=texture, colors=colors, surface=surface,
                                      invisible=invisible, group=ob.name,
                                      flags=f[flags_layer] if flags_layer else None,
                                      normal=tuple(f[normal_layer]) if normal_layer else None))
             counts["faces"] += 1
+            if zone:
+                # the game only finds a trigger face from its front: a zone works from both sides
+                builder.add(lv.LevelFace(points[::-1], colors=colors[::-1] if colors else None, surface=surface,
+                                         invisible=True, group=ob.name))
+                counts["faces"] += 1
         bm.free()
     finally:
         evaluated.to_mesh_clear()
@@ -251,6 +262,62 @@ def mesh_faces(context, ob, builder, textures, counts, warnings):
 #----------------------------------------------------------------------------------
 #- Nodes: start points and rails
 #----------------------------------------------------------------------------------
+def is_kill_zone(ob):
+    return getattr(ob, "thps2_zone", "NONE") == "KILL"
+
+
+def zone_key(ob):
+    """The model name checksum of a trigger zone's object (an imported zone keeps its own),
+    or None."""
+    if is_kill_zone(ob):
+        return lv.name_checksum("zone " + ob.name)
+    key = ob.get(MODEL_PROP)
+    if not key or not ob.get(TRIGGER_PROP):
+        return None
+    try:
+        return int(key, 16) & 0xffffffff
+    except (TypeError, ValueError):
+        return None
+
+
+def trigger_nodes(objects, restart_index, restart_by_object, p1_index, warnings):
+    """Command points (type 6) of the trigger zones among `objects`. A kill zone sends the
+    skater to its restart (the Player 1 start if it has none), as the game's own do. An
+    imported zone's links are turned from the imported file's node indices to
+    `restart_index`'s (links to nodes the export does not write are dropped); one that puts
+    the skater back at a start point (KILLBRUCE) and has lost that start point is left out."""
+    nodes, seen, lost = [], set(), 0
+    for ob in objects:
+        key = zone_key(ob)
+        if key is None or key in seen:
+            continue
+        if is_kill_zone(ob):
+            target = ob.thps2_zone_restart
+            link = restart_by_object.get(target.name) if target is not None else None
+            if link is None:
+                if target is not None:
+                    warnings.append("{}: its restart {} is not exported; it sends the skater to the Player 1 start".format(ob.name, target.name))
+                link = p1_index
+            seen.add(key)
+            nodes.append(tg.TriggerNode(key, [(tg.OP_KILL_SKATER, None), (tg.OP_SEND_PULSE, None)], [link]))
+            continue
+        try:
+            stored = json.loads(ob[TRIGGER_PROP])
+            commands = tg.script_from_json(stored["script"])
+        except (ValueError, TypeError, KeyError, IndexError):
+            warnings.append("{}: its trigger script could not be read".format(ob.name))
+            continue
+        links = [restart_index[i] for i in stored.get("links", []) if i in restart_index]
+        if any(op == tg.OP_KILL_SKATER for op, _ in commands) and len(links) != 1:
+            lost += 1
+            continue
+        seen.add(key)
+        nodes.append(tg.TriggerNode(key, commands, links))
+    if lost:
+        warnings.append("{} trigger zones that send the skater to a start point were left out: their start point is not exported".format(lost))
+    return nodes
+
+
 def restart_objects(objects):
     return [ob for ob in objects if ob.type == 'EMPTY'
             and getattr(getattr(ob, "thug_empty_props", None), "empty_type", "") == 'Restart']
@@ -333,8 +400,10 @@ def restart_nodes(restarts, level, warnings):
     nodes = []
     for ob, name in named:
         position = blender_to_game(ob.matrix_world.translation)
-        nodes.append(tg.RestartNode(name, position, (0, restart_yaw(ob), 0), level=level, names=menu,
-                                    commands=restart_commands(ob, level, menu)))
+        node = tg.RestartNode(name, position, (0, restart_yaw(ob), 0), level=level, names=menu,
+                              commands=restart_commands(ob, level, menu))
+        node.source = ob
+        nodes.append(node)
     return nodes, p1, p2
 
 
@@ -410,10 +479,21 @@ def build_level(context, objects, base, slot, keep_objects=False):
     nodes, p1, p2 = restart_nodes(restarts, base, warnings)
     trg = tg.Trg()
     trg.nodes = [autoexec_node(context.scene, slot, base, p1, p2, keep_objects)] + nodes
+    restart_index, restart_by_object = {}, {}
+    p1_index = None
+    for k, node in enumerate(nodes):
+        imported = node.source.get(NODE_INDEX_PROP)
+        if imported is not None:
+            restart_index.setdefault(imported, 1 + k)
+        restart_by_object[node.source.name] = 1 + k
+        if node.name == p1 and p1_index is None:
+            p1_index = 1 + k
     trg.nodes += rail_nodes(rails, len(trg.nodes), tg.rail_nodes_extended(slot.index))
+    zones = trigger_nodes(objects, restart_index, restart_by_object, p1_index or 1, warnings)
+    trg.nodes += zones
     trg.nodes.append(tg.TerminatorNode())
-    summary = "{} faces in {} models, {} textures, {} start points, {} rails".format(
-        counts["faces"], len(level.models), len(library.textures), len(nodes), len(rails))
+    summary = "{} faces in {} models, {} textures, {} start points, {} rails, {} trigger zones".format(
+        counts["faces"], len(level.models), len(library.textures), len(nodes), len(rails), len(zones))
     return level, library, trg, warnings, summary
 
 
@@ -544,3 +624,48 @@ class THPS2SceneToLevel(bpy.types.Operator):
         else:
             self.report({'INFO'}, message)
         return {'FINISHED'}
+
+
+#----------------------------------------------------------------------------------
+#- Trigger zones
+#----------------------------------------------------------------------------------
+def _is_restart(_self, ob):
+    return ob.type == 'EMPTY' and getattr(getattr(ob, "thug_empty_props", None), "empty_type", "") == 'Restart'
+
+
+class THPS2_PT_TriggerZone(bpy.types.Panel):
+    bl_label = "THPS2 Trigger Zone"
+    bl_region_type = "WINDOW"
+    bl_space_type = "PROPERTIES"
+    bl_context = "object"
+    bl_options = {'DEFAULT_CLOSED'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and context.object.type == 'MESH'
+
+    def draw(self, context):
+        ob = context.object
+        layout = self.layout
+        layout.prop(ob, "thps2_zone")
+        if is_kill_zone(ob):
+            layout.prop(ob, "thps2_zone_restart")
+        elif ob.get(TRIGGER_PROP):
+            layout.label(text="Keeps the trigger script of the level it was imported from", icon='INFO')
+
+
+def register():
+    bpy.types.Object.thps2_zone = EnumProperty(
+        name="Zone",
+        description="What touching this object does in a THPS2 level. A zone's faces are not solid and are not drawn",
+        items=[("NONE", "None", "An ordinary object (an imported trigger zone keeps its own script)"),
+               ("KILL", "Kill Zone", "Sends the skater back to a start point, as falling off a level does")],
+        default="NONE")
+    bpy.types.Object.thps2_zone_restart = PointerProperty(
+        name="Restart", type=bpy.types.Object, poll=_is_restart,
+        description="The Restart empty the kill zone sends the skater to (none: the Player 1 start)")
+
+
+def unregister():
+    del bpy.types.Object.thps2_zone_restart
+    del bpy.types.Object.thps2_zone

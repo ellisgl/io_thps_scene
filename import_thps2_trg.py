@@ -2,8 +2,9 @@
 # THPS2 LEVEL TRIGGER FILE (_T.TRG) IMPORT
 #############################################
 # The parts of a level's trigger file the THPS2 level export writes back: its start points
-# (restart nodes) as Restart empties, and its rails as Rail curves. Other nodes (goals,
-# scripts, sounds, cameras) are not imported. The file format is in thps2_trg.py.
+# (restart nodes) as Restart empties, its rails as Rail curves, and the scripts of its trigger
+# zones (command points) on the objects whose models hold the zones' faces. Other nodes
+# (goals, objects, sounds, cameras) are not imported. The file format is in thps2_trg.py.
 
 import bpy
 import json
@@ -11,7 +12,7 @@ import math
 import struct
 from . import thps2_trg as tg
 from . import_thps2_park import game_to_blender
-from . export_thps2_level import RAIL_TRIGGER_PROP, RESTART_SCRIPT_PROP, AUTOEXEC_PROP, NODE_INDEX_PROP
+from . export_thps2_level import RAIL_TRIGGER_PROP, RESTART_SCRIPT_PROP, AUTOEXEC_PROP, NODE_INDEX_PROP, MODEL_PROP, TRIGGER_PROP
 
 EMPTY_SIZE = 40
 
@@ -30,9 +31,36 @@ def restart_rotation(yaw):
     return -yaw * 2 * math.pi / 4096
 
 
+def import_triggers(context, trg, offsets):
+    """Stores each command point's script and links on the imported objects of its model
+    (found by the model's name checksum). Returns how many zones were stored."""
+    by_model = {}
+    for ob in context.scene.objects:
+        key = ob.get(MODEL_PROP)
+        if key:
+            by_model.setdefault(int(key, 16), []).append(ob)
+    zones = 0
+    for node, offset in zip(trg.nodes, offsets):
+        if node.type != tg.NODE_COMMAND_POINT:
+            continue
+        links, key, start = tg.trigger_info(node.data, offset)
+        if key not in by_model:
+            continue
+        try:
+            script = tg.script_to_json(tg.script_commands(node.data, offset, start))
+        except (tg.TrgFormatError, ValueError, IndexError, struct.error):
+            continue
+        stored = json.dumps({"script": script, "links": links})
+        for ob in by_model[key]:
+            ob[TRIGGER_PROP] = stored
+        zones += 1
+    return zones
+
+
 def import_trg(context, path, name):
     """Adds the start points and rails of the trigger file at `path` to a collection named
-    after `name`. Returns (start points, rails)."""
+    after `name`, and the scripts of its trigger zones to the level's objects. Returns
+    (start points, rails)."""
     with open(path, "rb") as f:
         data = f.read()
     trg = tg.Trg.from_bytes(data)
@@ -45,6 +73,8 @@ def import_trg(context, path, name):
         autoexec = None
     if autoexec is not None:
         context.scene[AUTOEXEC_PROP] = json.dumps(tg.script_to_json(autoexec))
+
+    import_triggers(context, trg, offsets)
 
     starts = 0
     for index, (node, offset) in enumerate(zip(trg.nodes, offsets)):

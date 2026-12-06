@@ -114,6 +114,9 @@ def level_slots(exe_path):
     return slots
 
 
+MODEL_PROP = "thps2_model"      # object: an imported model's name checksum ("0x...")
+
+
 def name_checksum(name):
     """A 32-bit name for a texture, palette or model (the game only compares them)."""
     return zlib.crc32(name.lower().encode("utf-8")) & 0xffffffff
@@ -163,12 +166,16 @@ class LevelBuilder:
         palette = ColorPalette([c for f in self.faces if f.colors and not f.invisible for c in f.colors])
 
         psx = px.Psx()
-        for chunk, origin, name in self._chunks():
+        owners = {}                 # name -> the group that has it (its chunks share it)
+        for chunk, origin, name, group in self._chunks():
             model, origin = self._model(chunk, texture_index, palette, origin)
             psx.objects.append(px.PsxObject(len(psx.models), tuple(int(round(v * 4096)) for v in origin)))
             psx.models.append(model)
-            if name is None or name in psx.model_names:     # (objects can share an imported model)
+            if name is None or owners.get(name, group) != group:   # (objects can share an imported model)
                 name = name_checksum("model_{}".format(len(psx.model_names)))
+                while name in owners:
+                    name = (name + 1) & 0xffffffff
+            owners[name] = group
             psx.model_names.append(name)
         psx.texture_names = textures
         psx.tags = [(TAG_RGBS, palette.table()), (px.TAG_BLOCKMAP, blockmap(psx))]
@@ -180,8 +187,9 @@ class LevelBuilder:
         return psx
 
     def _chunks(self):
-        """(faces, origin, name) of each model: a group whole where it can be, otherwise its
-        faces in groups of up to MAX_MODEL_VERTICES vertices, close together. Groups come
+        """(faces, origin, name, group) of each model: a group whole where it can be, otherwise
+        its faces in groups of up to MAX_MODEL_VERTICES vertices, close together, all named
+        as the group (a trigger zone's command point finds every piece by the name). Groups come
         in the order they were added, their faces in theirs."""
         groups = {}
         for face in self.faces:
@@ -189,7 +197,7 @@ class LevelBuilder:
         for group, faces in groups.items():
             origin, name = self.groups.get(group, (None, None))
             if origin is not None and self._fits(faces, origin):
-                yield faces, origin, name
+                yield faces, origin, name, group
                 continue
             cells = {}
             for face in faces:
@@ -197,20 +205,17 @@ class LevelBuilder:
                 cy = sum(p[1] for p in face.points) / len(face.points)
                 cz = sum(p[2] for p in face.points) / len(face.points)
                 cells.setdefault((int(cx // CHUNK_SIZE), int(cy // CHUNK_SIZE), int(cz // CHUNK_SIZE)), []).append(face)
-            first = True
             for key in sorted(cells, key=lambda k: (k[0], k[2], k[1])):
                 chunk, verts = [], set()
                 for face in cells[key]:
                     new = verts | set(face.points)
                     if len(new) > MAX_MODEL_VERTICES and chunk:
-                        yield chunk, None, name if first else None
-                        first = False
+                        yield chunk, None, name, group
                         chunk, new = [], set(face.points)
                     chunk.append(face)
                     verts = new
                 if chunk:
-                    yield chunk, None, name if first else None
-                    first = False
+                    yield chunk, None, name, group
 
     @staticmethod
     def _fits(faces, origin):

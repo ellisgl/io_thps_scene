@@ -9,7 +9,7 @@ import math
 import os, sys
 from bpy.props import *
 from . constants import *
-from . thps2_level import surface_to_collision
+from . thps2_level import surface_to_collision, MODEL_PROP
 from . helpers import *
 import numpy
 
@@ -200,6 +200,9 @@ def import_psx_th2(filename, directory, context, operator, texlib_data, debug_na
             to_group(blender_object, "SceneMesh")
             #context.scene.objects.link(blender_object)
             blender_object.location = obj["position"]
+            if obj["model_idx"] < len(mesh_names):
+                # the model's name checksum: trigger nodes find their zone by it
+                blender_object[MODEL_PROP] = "0x{:08x}".format(mesh_names[obj["model_idx"]])
 
     return mesh_list, object_list
 
